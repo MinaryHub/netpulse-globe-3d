@@ -1,0 +1,124 @@
+import type {
+  CorridorStatus,
+  Language,
+  ScenarioId,
+  TrafficClass,
+  TrafficFilter,
+} from "./types";
+
+export const TRAFFIC_CLASS_META: Record<
+  TrafficClass,
+  { labelKo: string; labelEn: string; color: string }
+> = {
+  video: { labelKo: "영상·CDN", labelEn: "Video / CDN", color: "#10b981" },
+  cloud: { labelKo: "클라우드·웹", labelEn: "Cloud / Web", color: "#22d3ee" },
+  ai: { labelKo: "AI·연산", labelEn: "AI / GPU Sync", color: "#f59e0b" },
+  realtime: { labelKo: "금융·초저지연", labelEn: "Finance / RT", color: "#38bdf8" },
+};
+
+export const SCENARIO_META: Record<
+  ScenarioId,
+  {
+    id: ScenarioId;
+    btnId: string;
+    labelKo: string;
+    labelEn: string;
+    descKo: string;
+    descEn: string;
+    alertKo?: string;
+    alertEn?: string;
+    severity: "normal" | "warning" | "critical";
+  }
+> = {
+  normal: {
+    id: "normal",
+    btnId: "scenario-normal-btn",
+    labelKo: "정상 운영",
+    labelEn: "Normal Backbone",
+    descKo: "실시간 주·야간 피크 기반 글로벌 백본",
+    descEn: "Live diurnal global backbone routing",
+    severity: "normal",
+  },
+  red_sea_cut: {
+    id: "red_sea_cut",
+    btnId: "scenario-red-sea-btn",
+    labelKo: "홍해 케이블 단선",
+    labelEn: "Red Sea Cable Cut",
+    descKo: "수에즈·홍해 단선 → 희망봉/태평양 우회",
+    descEn: "Suez severed → Cape & Pacific reroute",
+    alertKo:
+      "홍해·수에즈 해저 광케이블(36개 물리 노선·9개 백본) 단선 시뮬레이션 활성화 — 유럽↔아시아 트래픽이 아프리카 희망봉(2Africa) 및 태평양으로 우회하며 지연시간이 +92ms 상승했습니다.",
+    alertEn:
+      "Red Sea / Suez cable cut active (36 physical cables & 9 backbone trunks severed) — Europe↔Asia traffic rerouted via Cape of Good Hope & Pacific (+92 ms RTT).",
+    severity: "critical",
+  },
+  transpacific_cut: {
+    id: "transpacific_cut",
+    btnId: "scenario-transpacific-btn",
+    labelKo: "북태평양 해저 장애",
+    labelEn: "North Pacific Fault",
+    descKo: "미-일/중 단선 → 남태평양·싱가포르 우회",
+    descEn: "US-JP/CN severed → SG/AU reroute",
+    alertKo:
+      "북태평양 해구 케이블 장애 시뮬레이션 활성화 — 미-일·미-중 직결 차단 및 한-미 대역폭 56% 손상, 싱가포르·호주 남태평양 우회 경로 부하 급증 중.",
+    alertEn:
+      "North Pacific trench cable fault active — US-JP & US-CN severed, KR-US degraded 56%. Overflow shifted south via SG/AU & westward via Eurasia.",
+    severity: "critical",
+  },
+  global_surge: {
+    id: "global_surge",
+    btnId: "scenario-surge-btn",
+    labelKo: "글로벌 트래픽 급증",
+    labelEn: "Global Peak Surge",
+    descKo: "대형 스트리밍·DDoS 볼륨 폭주",
+    descEn: "Live-stream & volumetric DDoS surge",
+    alertKo:
+      "전 세계 주요 IXP 볼륨 급증(영상·AI 동기화·DDoS) 시뮬레이션 활성화 — 주요 대륙 간 트렁크 가동률이 85~99% 구간에 도달했습니다.",
+    alertEn:
+      "Global volumetric surge active — Live video, AI sync & DDoS bursts pushing major intercontinental trunks into 85–99% utilization.",
+    severity: "warning",
+  },
+};
+
+export const STATUS_META: Record<
+  CorridorStatus,
+  { labelKo: string; labelEn: string; color: string; bg: string }
+> = {
+  normal: {
+    labelKo: "정상",
+    labelEn: "Normal",
+    color: "#10b981",
+    bg: "rgba(16, 185, 129, 0.16)",
+  },
+  elevated: {
+    labelKo: "높음",
+    labelEn: "Elevated",
+    color: "#22d3ee",
+    bg: "rgba(34, 211, 238, 0.16)",
+  },
+  rerouted: {
+    labelKo: "우회 중",
+    labelEn: "Rerouted",
+    color: "#f59e0b",
+    bg: "rgba(245, 158, 11, 0.18)",
+  },
+  congested: {
+    labelKo: "혼잡",
+    labelEn: "Congested",
+    color: "#f43f5e",
+    bg: "rgba(244, 63, 94, 0.18)",
+  },
+  severed: {
+    labelKo: "단선",
+    labelEn: "Severed",
+    color: "#fb7185",
+    bg: "rgba(244, 63, 94, 0.24)",
+  },
+};
+
+export function getTrafficFilterLabel(filter: TrafficFilter, lang: Language): string {
+  if (filter === "all") return lang === "ko" ? "전체" : "All";
+  return lang === "ko"
+    ? TRAFFIC_CLASS_META[filter].labelKo
+    : TRAFFIC_CLASS_META[filter].labelEn;
+}
