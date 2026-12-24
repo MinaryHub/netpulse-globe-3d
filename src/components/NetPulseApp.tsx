@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Minus, Plus, RotateCcw, SlidersHorizontal } from "lucide-react";
-import { COUNTRY_BY_CODE } from "@/lib/network/countries";
+import { CITY_BY_CODE } from "@/lib/network/countries";
 import {
   computeNetworkSnapshot,
   getCurrentUtcHours,
@@ -12,6 +12,7 @@ import type {
   Language,
   LayerVisibility,
   ScenarioId,
+  ScopeFilter,
   TrafficFilter,
 } from "@/lib/network/types";
 import { ControlDock } from "./ControlDock";
@@ -28,6 +29,7 @@ export function NetPulseApp() {
   const [lang, setLang] = useState<Language>("ko");
   const [scenario, setScenario] = useState<ScenarioId>("normal");
   const [trafficFilter, setTrafficFilter] = useState<TrafficFilter>("all");
+  const [scopeFilter, setScopeFilter] = useState<ScopeFilter>("all");
   const [minBandwidthTbps, setMinBandwidthTbps] = useState<number>(0);
 
   const [layers, setLayers] = useState<LayerVisibility>({
@@ -64,8 +66,8 @@ export function NetPulseApp() {
   useEffect(() => {
     document.title =
       lang === "ko"
-        ? "NetPulse 3D — 전 세계 국가 간 네트워크 트래픽 3D 시각화"
-        : "NetPulse 3D — Global Inter-Country Network Traffic";
+        ? "NetPulse 3D — 전 세계 63개 주요 도시 네트워크 트래픽 3D 시각화"
+        : "NetPulse 3D — Global 63-City Network Traffic";
   }, [lang]);
 
   // Sync initial UTC hour & collapse left dock on narrow mobile viewports
@@ -112,8 +114,8 @@ export function NetPulseApp() {
         if (typeof window !== "undefined" && window.innerWidth < 960) {
           setControlsCollapsed(true);
         }
-        const hub = COUNTRY_BY_CODE.get(code);
-        if (hub) flyTo(hub.lat, hub.lng, 2.02);
+        const hub = CITY_BY_CODE.get(code);
+        if (hub) flyTo(hub.lat, hub.lng, 1.98);
       }
     },
     [flyTo]
@@ -129,13 +131,14 @@ export function NetPulseApp() {
       }
       const cor = snapshot.corridorById.get(corridorId);
       if (cor) {
-        const a = COUNTRY_BY_CODE.get(cor.from);
-        const b = COUNTRY_BY_CODE.get(cor.to);
+        const a = CITY_BY_CODE.get(cor.from);
+        const b = CITY_BY_CODE.get(cor.to);
         if (a && b) {
           const mid = getMidpointCoords(a, b);
           const distKm = haversineDistanceKm(a.lat, a.lng, b.lat, b.lng);
-          const camDist = Math.min(3.9, Math.max(2.35, 1.85 + (distKm / 6371) * 1.15));
-          const tiltLat = distKm > 5000 ? Math.max(-55, Math.min(62, mid.lat - 14)) : mid.lat;
+          const camDist = Math.min(3.9, Math.max(2.05, 1.65 + (distKm / 6371) * 1.18));
+          const tiltLat =
+            distKm > 5000 ? Math.max(-55, Math.min(62, mid.lat - 14)) : mid.lat;
           flyTo(tiltLat, mid.lng, camDist);
         }
       }
@@ -178,6 +181,7 @@ export function NetPulseApp() {
         scenario={scenario}
         lang={lang}
         layers={layers}
+        scopeFilter={scopeFilter}
         minBandwidthTbps={minBandwidthTbps}
         selectedCountryCode={selectedCountryCode}
         selectedCorridorId={selectedCorridorId}
@@ -191,6 +195,7 @@ export function NetPulseApp() {
 
       <TopTelemetryBar
         snapshot={snapshot}
+        scopeFilter={scopeFilter}
         lang={lang}
         selectedCountryCode={selectedCountryCode}
         onSelectCountry={handleSelectCountry}
@@ -201,6 +206,7 @@ export function NetPulseApp() {
         snapshot={snapshot}
         scenario={scenario}
         trafficFilter={trafficFilter}
+        scopeFilter={scopeFilter}
         minBandwidthTbps={minBandwidthTbps}
         layers={layers}
         lang={lang}
@@ -218,6 +224,7 @@ export function NetPulseApp() {
         }
         onChangeScenario={handleChangeScenario}
         onChangeTrafficFilter={setTrafficFilter}
+        onChangeScopeFilter={setScopeFilter}
         onChangeMinBandwidth={setMinBandwidthTbps}
         onToggleLayer={handleToggleLayer}
         onSelectCountry={handleSelectCountry}
@@ -281,9 +288,9 @@ export function NetPulseApp() {
           id="camera-focus-kr-btn"
           type="button"
           className="cam-btn cam-flag"
-          onClick={() => handleSelectCountry("KR")}
-          title={lang === "ko" ? "한국 허브로 이동" : "Focus South Korea"}
-          aria-label="Focus South Korea"
+          onClick={() => handleSelectCountry("SEL")}
+          title={lang === "ko" ? "서울 허브로 이동" : "Focus Seoul hub"}
+          aria-label="Focus Seoul hub"
         >
           🇰🇷
         </button>

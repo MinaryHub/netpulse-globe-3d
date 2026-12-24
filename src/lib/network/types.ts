@@ -4,6 +4,12 @@ export type TrafficClass = "video" | "cloud" | "ai" | "realtime";
 
 export type TrafficFilter = "all" | TrafficClass;
 
+export type CorridorScope = "international" | "domestic";
+
+export type ScopeFilter = "all" | CorridorScope;
+
+export type HubTier = "tier1" | "tier2";
+
 export type ScenarioId =
   | "normal"
   | "red_sea_cut"
@@ -33,17 +39,20 @@ export type RouteGroup =
   | "intra_europe"
   | "americas"
   | "africa_cape"
-  | "oceania";
+  | "oceania"
+  | "domestic";
 
-export interface CountryHub {
+export interface CityHub {
   code: string;
+  countryCode: string;
   isoNumeric: string;
-  nameKo: string;
-  nameEn: string;
-  hubCityKo: string;
-  hubCityEn: string;
+  cityKo: string;
+  cityEn: string;
+  countryKo: string;
+  countryEn: string;
   flag: string;
   region: RegionName;
+  tier: HubTier;
   lat: number;
   lng: number;
   utcOffset: number;
@@ -52,10 +61,13 @@ export interface CountryHub {
   peakCapacityTbps: number;
 }
 
+export type CountryHub = CityHub;
+
 export interface CorridorDefinition {
   id: string;
   from: string;
   to: string;
+  scope: CorridorScope;
   capacityTbps: number;
   baseForwardTbps: number;
   baseReverseTbps: number;
@@ -68,6 +80,7 @@ export interface SimulatedCorridor {
   id: string;
   from: string;
   to: string;
+  scope: CorridorScope;
   routeGroup: RouteGroup;
   cableNames: string[];
   forwardTbps: number;
@@ -88,7 +101,7 @@ export interface SimulatedCorridor {
   rerouteNoteEn?: string;
 }
 
-export interface SimulatedCountryStats {
+export interface SimulatedCityStats {
   code: string;
   outboundTbps: number;
   inboundTbps: number;
@@ -104,6 +117,21 @@ export interface SimulatedCountryStats {
   mixTbps: Record<TrafficClass, number>;
 }
 
+export interface AggregatedCountryStats {
+  countryCode: string;
+  isoNumeric: string;
+  countryKo: string;
+  countryEn: string;
+  flag: string;
+  cityCodes: string[];
+  topCityCode: string;
+  totalTbps: number;
+  outboundTbps: number;
+  inboundTbps: number;
+  globalSharePct: number;
+  status: CorridorStatus;
+}
+
 export interface GlobalNetworkSnapshot {
   utcHours: number;
   scenario: ScenarioId;
@@ -117,7 +145,9 @@ export interface GlobalNetworkSnapshot {
   avgGlobalRttMs: number;
   corridors: SimulatedCorridor[];
   corridorById: Map<string, SimulatedCorridor>;
-  countryStats: Map<string, SimulatedCountryStats>;
+  cityStats: Map<string, SimulatedCityStats>;
+  countryTotals: AggregatedCountryStats[];
+  countryTbpsByIso: Map<string, number>;
   classTotalsTbps: Record<TrafficClass, number>;
 }
 

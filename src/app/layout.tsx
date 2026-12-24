@@ -15,9 +15,9 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "NetPulse 3D — 전 세계 국가 간 네트워크 트래픽 3D 시각화",
+  title: "NetPulse 3D — 전 세계 63개 주요 도시 네트워크 트래픽 3D 시각화",
   description:
-    "42개 주요 거점국, 97개 양방향 백본 아크, 실제 해저 광케이블 735개 노선 및 장애 우회 시뮬레이션을 3D WebGL 지구본 위에서 실시간으로 탐색합니다.",
+    "전 세계 63개 주요 IXP·해저케이블 육양 도시, 150개 도시간 양방향 백본 아크, 실제 해저 광케이블 735개 노선 및 장애 우회 시뮬레이션을 3D WebGL 지구본 위에서 탐색합니다.",
 };
 
 export default function RootLayout({

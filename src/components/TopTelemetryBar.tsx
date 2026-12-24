@@ -2,20 +2,32 @@
 
 import React, { useMemo, useState } from "react";
 import { Activity, AlertTriangle, Globe2, Search, Timer, X } from "lucide-react";
-import { COUNTRY_BY_CODE, COUNTRY_HUBS, QUICK_JUMP_CODES } from "@/lib/network/countries";
+import { CITY_BY_CODE, CITY_HUBS, QUICK_JUMP_CODES } from "@/lib/network/countries";
 import { formatTbps } from "@/lib/network/simulation";
-import type { GlobalNetworkSnapshot, Language } from "@/lib/network/types";
+import type {
+  GlobalNetworkSnapshot,
+  Language,
+  ScopeFilter,
+} from "@/lib/network/types";
 
 interface TopTelemetryBarProps {
   snapshot: GlobalNetworkSnapshot;
+  scopeFilter: ScopeFilter;
   lang: Language;
   selectedCountryCode: string | null;
   onSelectCountry: (code: string | null) => void;
   onToggleLang: () => void;
 }
 
+const CHIP_SHORT_KO: Record<string, string> = {
+  LAX: "LA",
+  FRA: "프랑크푸르트",
+  MRS: "마르세유",
+};
+
 export function TopTelemetryBar({
   snapshot,
+  scopeFilter,
   lang,
   selectedCountryCode,
   onSelectCountry,
@@ -24,28 +36,68 @@ export function TopTelemetryBar({
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
 
-  const filteredCountries = useMemo(() => {
+  const filteredCities = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) {
-      return [...COUNTRY_HUBS]
+      return [...CITY_HUBS]
         .sort(
           (a, b) =>
-            (snapshot.countryStats.get(b.code)?.totalTbps ?? 0) -
-            (snapshot.countryStats.get(a.code)?.totalTbps ?? 0)
+            (snapshot.cityStats.get(b.code)?.totalTbps ?? 0) -
+            (snapshot.cityStats.get(a.code)?.totalTbps ?? 0)
         )
-        .slice(0, 8);
+        .slice(0, 10);
     }
-    return COUNTRY_HUBS.filter(
+    return CITY_HUBS.filter(
       (c) =>
-        c.nameKo.toLowerCase().includes(q) ||
-        c.nameEn.toLowerCase().includes(q) ||
-        c.hubCityKo.toLowerCase().includes(q) ||
-        c.hubCityEn.toLowerCase().includes(q) ||
+        c.cityKo.toLowerCase().includes(q) ||
+        c.cityEn.toLowerCase().includes(q) ||
+        c.countryKo.toLowerCase().includes(q) ||
+        c.countryEn.toLowerCase().includes(q) ||
+        c.ixpName.toLowerCase().includes(q) ||
         c.code.toLowerCase().includes(q)
-    ).slice(0, 8);
-  }, [query, snapshot.countryStats]);
+    ).slice(0, 10);
+  }, [query, snapshot.cityStats]);
 
-  const stressedCount = snapshot.congestedCorridorCount + snapshot.severedCorridorCount;
+  const scopedCorridors = useMemo(
+    () =>
+      scopeFilter === "all"
+        ? snapshot.corridors
+        : snapshot.corridors.filter((c) => c.scope === scopeFilter),
+    [snapshot.corridors, scopeFilter]
+  );
+
+  const displayedBw = useMemo(
+    () =>
+      scopeFilter === "all"
+        ? snapshot.filteredGlobalTbps
+        : scopedCorridors.reduce((s, c) => s + c.filteredTbps, 0),
+    [scopeFilter, snapshot.filteredGlobalTbps, scopedCorridors]
+  );
+
+  const displayedActiveCount = useMemo(
+    () => scopedCorridors.filter((c) => c.status !== "severed").length,
+    [scopedCorridors]
+  );
+
+  const displayedAvgRtt = useMemo(() => {
+    if (scopeFilter === "all") return snapshot.avgGlobalRttMs;
+    let wSum = 0;
+    let w = 0;
+    for (const c of scopedCorridors) {
+      if (c.status === "severed") continue;
+      wSum += c.rttMs * c.totalTbps;
+      w += c.totalTbps;
+    }
+    return w > 0 ? Math.round(wSum / w) : 0;
+  }, [scopeFilter, snapshot.avgGlobalRttMs, scopedCorridors]);
+
+  const stressedCount = useMemo(
+    () =>
+      scopedCorridors.filter(
+        (c) => c.status === "congested" || c.status === "severed"
+      ).length,
+    [scopedCorridors]
+  );
 
   return (
     <header className="top-telemetry-bar" id="top-telemetry-bar">
@@ -57,8 +109,8 @@ export function TopTelemetryBar({
           <h1 id="app-title">NetPulse 3D</h1>
           <p className="brand-subtitle">
             {lang === "ko"
-              ? "전 세계 국가 간 네트워크 트래픽 3D 관측"
-              : "Global Inter-Country Network Traffic"}
+              ? "전 세계 63개 주요 도시 네트워크 트래픽"
+              : "Global 63-City Network Traffic"}
           </p>
         </div>
       </div>
@@ -67,10 +119,10 @@ export function TopTelemetryBar({
         <div className="kpi-cell">
           <span className="kpi-label">
             <Activity size={12} />
-            {lang === "ko" ? "실시간 총 대역폭" : "Live Bandwidth"}
+            {lang === "ko" ? "실시간 대역폭" : "Live Bandwidth"}
           </span>
           <span className="kpi-value mono accent-cyan">
-            {formatTbps(snapshot.filteredGlobalTbps)}
+            {formatTbps(displayedBw)}
           </span>
         </div>
 
@@ -78,13 +130,11 @@ export function TopTelemetryBar({
 
         <div className="kpi-cell">
           <span className="kpi-label">
-            {lang === "ko" ? "활성 백본 노선" : "Active Trunks"}
+            {lang === "ko" ? "활성 백본" : "Active Trunks"}
           </span>
           <span className="kpi-value mono">
-            {snapshot.activeCorridorCount}
-            <span className="kpi-unit">
-              /{snapshot.corridors.length}
-            </span>
+            {displayedActiveCount}
+            <span className="kpi-unit">/{scopedCorridors.length}</span>
           </span>
         </div>
 
@@ -93,10 +143,10 @@ export function TopTelemetryBar({
         <div className="kpi-cell">
           <span className="kpi-label">
             <Timer size={12} />
-            {lang === "ko" ? "평균 왕복 지연" : "Avg Optical RTT"}
+            {lang === "ko" ? "평균 지연" : "Avg RTT"}
           </span>
           <span className="kpi-value mono">
-            {snapshot.avgGlobalRttMs}
+            {displayedAvgRtt}
             <span className="kpi-unit">ms</span>
           </span>
         </div>
@@ -106,7 +156,7 @@ export function TopTelemetryBar({
         <div className="kpi-cell">
           <span className="kpi-label">
             <AlertTriangle size={12} />
-            {lang === "ko" ? "혼잡·단선" : "Congested / Cut"}
+            {lang === "ko" ? "혼잡·단선" : "Alerts"}
           </span>
           <span
             className={`kpi-value mono ${
@@ -114,17 +164,15 @@ export function TopTelemetryBar({
             }`}
           >
             {stressedCount}
-            <span className="kpi-unit">
-              {lang === "ko" ? "건" : ""}
-            </span>
+            <span className="kpi-unit">{lang === "ko" ? "건" : ""}</span>
           </span>
         </div>
       </div>
 
       <div className="top-actions">
-        <div className="quick-jump-row" aria-label="Quick country focus">
+        <div className="quick-jump-row" aria-label="Quick city focus">
           {QUICK_JUMP_CODES.map((code) => {
-            const hub = COUNTRY_BY_CODE.get(code);
+            const hub = CITY_BY_CODE.get(code);
             if (!hub) return null;
             const active = selectedCountryCode === code;
             return (
@@ -134,11 +182,11 @@ export function TopTelemetryBar({
                 type="button"
                 className={`chip-btn ${active ? "is-active" : ""}`}
                 onClick={() => onSelectCountry(active ? null : code)}
-                title={lang === "ko" ? hub.nameKo : hub.nameEn}
+                title={`${lang === "ko" ? hub.cityKo : hub.cityEn} (${lang === "ko" ? hub.countryKo : hub.countryEn})`}
               >
                 <span>{hub.flag}</span>
                 <span className="chip-label">
-                  {lang === "ko" ? hub.nameKo.replace("대한민국", "한국") : hub.code}
+                  {lang === "ko" ? (CHIP_SHORT_KO[code] ?? hub.cityKo) : hub.code}
                 </span>
               </button>
             );
@@ -152,7 +200,7 @@ export function TopTelemetryBar({
             type="text"
             className="search-input"
             value={query}
-            placeholder={lang === "ko" ? "국가·도시 검색..." : "Search country..."}
+            placeholder={lang === "ko" ? "도시 검색..." : "Search city..."}
             onFocus={() => setOpen(true)}
             onBlur={() => setTimeout(() => setOpen(false), 160)}
             onChange={(e) => {
@@ -175,13 +223,13 @@ export function TopTelemetryBar({
           )}
           {open && (
             <div className="search-dropdown" role="listbox">
-              {filteredCountries.length === 0 ? (
+              {filteredCities.length === 0 ? (
                 <div className="search-empty">
-                  {lang === "ko" ? "일치하는 거점 국가 없음" : "No matching hubs"}
+                  {lang === "ko" ? "일치하는 도시 허브 없음" : "No matching cities"}
                 </div>
               ) : (
-                filteredCountries.map((hub) => {
-                  const st = snapshot.countryStats.get(hub.code);
+                filteredCities.map((hub) => {
+                  const st = snapshot.cityStats.get(hub.code);
                   return (
                     <button
                       key={hub.code}
@@ -196,7 +244,13 @@ export function TopTelemetryBar({
                     >
                       <span className="opt-main">
                         <span>{hub.flag}</span>
-                        <span>{lang === "ko" ? hub.nameKo : hub.nameEn}</span>
+                        <span>
+                          <strong>{lang === "ko" ? hub.cityKo : hub.cityEn}</strong>
+                          <span className="opt-country">
+                            {" "}
+                            {lang === "ko" ? hub.countryKo : hub.code}
+                          </span>
+                        </span>
                       </span>
                       <span className="opt-val mono">
                         {st ? formatTbps(st.totalTbps) : "—"}

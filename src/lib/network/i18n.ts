@@ -47,9 +47,9 @@ export const SCENARIO_META: Record<
     descKo: "수에즈·홍해 단선 → 희망봉/태평양 우회",
     descEn: "Suez severed → Cape & Pacific reroute",
     alertKo:
-      "홍해·수에즈 해저 광케이블(36개 물리 노선·9개 백본) 단선 시뮬레이션 활성화 — 유럽↔아시아 트래픽이 아프리카 희망봉(2Africa) 및 태평양으로 우회하며 지연시간이 +92ms 상승했습니다.",
+      "홍해·수에즈 해저 광케이블(마르세유·팔레르모 ↔ 카이로·제다·두바이·뭄바이 9개 백본) 단선 — 유럽↔아시아 트래픽이 케이프타운·라고스 및 태평양으로 우회하며 지연시간이 +92ms 상승했습니다.",
     alertEn:
-      "Red Sea / Suez cable cut active (36 physical cables & 9 backbone trunks severed) — Europe↔Asia traffic rerouted via Cape of Good Hope & Pacific (+92 ms RTT).",
+      "Red Sea / Suez cable cut active (Marseille/Palermo ↔ Cairo/Jeddah/Dubai/Mumbai, 9 trunks severed) — Traffic rerouted via Cape Town/Lagos & Pacific (+92 ms RTT).",
     severity: "critical",
   },
   transpacific_cut: {
@@ -57,12 +57,12 @@ export const SCENARIO_META: Record<
     btnId: "scenario-transpacific-btn",
     labelKo: "북태평양 해저 장애",
     labelEn: "North Pacific Fault",
-    descKo: "미-일/중 단선 → 남태평양·싱가포르 우회",
-    descEn: "US-JP/CN severed → SG/AU reroute",
+    descKo: "LA·시애틀 ↔ 도쿄·상하이 단선 → 괌·SG 우회",
+    descEn: "LAX/SEA-TYO/SHA severed → Guam/SG",
     alertKo:
-      "북태평양 해구 케이블 장애 시뮬레이션 활성화 — 미-일·미-중 직결 차단 및 한-미 대역폭 56% 손상, 싱가포르·호주 남태평양 우회 경로 부하 급증 중.",
+      "북태평양 해구 케이블 장애 — LA/시애틀 ↔ 도쿄·상하이 직결 차단 및 부산·실리콘밸리 회선 56% 손상. 트래픽이 괌(GUM)·싱가포르·시드니 경로로 우회 중입니다.",
     alertEn:
-      "North Pacific trench cable fault active — US-JP & US-CN severed, KR-US degraded 56%. Overflow shifted south via SG/AU & westward via Eurasia.",
+      "North Pacific trench cable fault — LAX/SEA ↔ TYO/SHA severed; PUS/SFO trunks degraded 56%. Overflow shifted via Guam, Singapore & Sydney.",
     severity: "critical",
   },
   global_surge: {
@@ -73,9 +73,9 @@ export const SCENARIO_META: Record<
     descKo: "대형 스트리밍·DDoS 볼륨 폭주",
     descEn: "Live-stream & volumetric DDoS surge",
     alertKo:
-      "전 세계 주요 IXP 볼륨 급증(영상·AI 동기화·DDoS) 시뮬레이션 활성화 — 주요 대륙 간 트렁크 가동률이 85~99% 구간에 도달했습니다.",
+      "전 세계 주요 도시 IXP 볼륨 급증(영상·AI 동기화·DDoS) 시뮬레이션 활성화 — 핵심 도시간 트렁크 가동률이 85~99% 구간에 도달했습니다.",
     alertEn:
-      "Global volumetric surge active — Live video, AI sync & DDoS bursts pushing major intercontinental trunks into 85–99% utilization.",
+      "Global volumetric surge active — Live video, AI sync & DDoS bursts pushing major city trunks into 85–99% utilization.",
     severity: "warning",
   },
 };

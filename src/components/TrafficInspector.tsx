@@ -10,7 +10,11 @@ import {
   Timer,
   X,
 } from "lucide-react";
-import { COUNTRY_BY_CODE, COUNTRY_HUBS } from "@/lib/network/countries";
+import {
+  CITIES_BY_COUNTRY,
+  CITY_BY_CODE,
+  CITY_HUBS,
+} from "@/lib/network/countries";
 import { STATUS_META, TRAFFIC_CLASS_META } from "@/lib/network/i18n";
 import { formatTbps } from "@/lib/network/simulation";
 import type {
@@ -46,13 +50,17 @@ export function TrafficInspector({
     ? snapshot.corridorById.get(selectedCorridorId) ?? null
     : null;
 
-  const selectedCountry = selectedCountryCode
-    ? COUNTRY_BY_CODE.get(selectedCountryCode) ?? null
+  const selectedCity = selectedCountryCode
+    ? CITY_BY_CODE.get(selectedCountryCode) ?? null
     : null;
 
-  const countryStats = selectedCountry
-    ? snapshot.countryStats.get(selectedCountry.code) ?? null
+  const cityStats = selectedCity
+    ? snapshot.cityStats.get(selectedCity.code) ?? null
     : null;
+
+  const sisterCities = selectedCity
+    ? CITIES_BY_COUNTRY.get(selectedCity.countryCode) ?? []
+    : [];
 
   const connectedPeers = useMemo(() => {
     if (!selectedCountryCode) return [];
@@ -63,7 +71,7 @@ export function TrafficInspector({
       .map((cor) => {
         const isFrom = cor.from === selectedCountryCode;
         const peerCode = isFrom ? cor.to : cor.from;
-        const peer = COUNTRY_BY_CODE.get(peerCode)!;
+        const peer = CITY_BY_CODE.get(peerCode)!;
         const txTbps = isFrom ? cor.forwardTbps : cor.reverseTbps;
         const rxTbps = isFrom ? cor.reverseTbps : cor.forwardTbps;
         return { cor, peer, txTbps, rxTbps };
@@ -81,10 +89,10 @@ export function TrafficInspector({
     return items;
   }, [selectedCountryCode, snapshot.corridors, peerSort]);
 
-  // Bilateral Corridor Inspection View
+  // Bilateral City-to-City Corridor Inspection View
   if (selectedCorridor) {
-    const hubA = COUNTRY_BY_CODE.get(selectedCorridor.from)!;
-    const hubB = COUNTRY_BY_CODE.get(selectedCorridor.to)!;
+    const hubA = CITY_BY_CODE.get(selectedCorridor.from)!;
+    const hubB = CITY_BY_CODE.get(selectedCorridor.to)!;
     const stMeta = STATUS_META[selectedCorridor.status];
     const totalDir = Math.max(
       0.001,
@@ -106,7 +114,7 @@ export function TrafficInspector({
             <span>
               {selectedCountryCode
                 ? lang === "ko"
-                  ? `${COUNTRY_BY_CODE.get(selectedCountryCode)?.nameKo} 상세`
+                  ? `${CITY_BY_CODE.get(selectedCountryCode)?.cityKo} 상세`
                   : `Back to ${selectedCountryCode}`
                 : lang === "ko"
                   ? "글로벌 개요"
@@ -136,10 +144,10 @@ export function TrafficInspector({
             >
               <span className="endpoint-flag">{hubA.flag}</span>
               <span className="endpoint-name">
-                {lang === "ko" ? hubA.nameKo : hubA.nameEn}
+                {lang === "ko" ? hubA.cityKo : hubA.cityEn}
               </span>
               <span className="endpoint-city">
-                {lang === "ko" ? hubA.hubCityKo : hubA.hubCityEn}
+                {lang === "ko" ? hubA.countryKo : hubA.countryEn} ({hubA.code})
               </span>
             </button>
 
@@ -150,6 +158,17 @@ export function TrafficInspector({
                 style={{ color: stMeta.color, backgroundColor: stMeta.bg }}
               >
                 {lang === "ko" ? stMeta.labelKo : stMeta.labelEn}
+              </span>
+              <span
+                className={`scope-mini ${selectedCorridor.scope === "domestic" ? "is-dom" : "is-intl"}`}
+              >
+                {selectedCorridor.scope === "domestic"
+                  ? lang === "ko"
+                    ? "국내 백본"
+                    : "Domestic"
+                  : lang === "ko"
+                    ? "국제 백본"
+                    : "International"}
               </span>
             </div>
 
@@ -163,10 +182,10 @@ export function TrafficInspector({
             >
               <span className="endpoint-flag">{hubB.flag}</span>
               <span className="endpoint-name">
-                {lang === "ko" ? hubB.nameKo : hubB.nameEn}
+                {lang === "ko" ? hubB.cityKo : hubB.cityEn}
               </span>
               <span className="endpoint-city">
-                {lang === "ko" ? hubB.hubCityKo : hubB.hubCityEn}
+                {lang === "ko" ? hubB.countryKo : hubB.countryEn} ({hubB.code})
               </span>
             </button>
           </div>
@@ -195,10 +214,7 @@ export function TrafficInspector({
               <span className="stat-label">
                 {lang === "ko" ? "설비 가동률" : "Utilization"}
               </span>
-              <span
-                className="stat-val mono"
-                style={{ color: stMeta.color }}
-              >
+              <span className="stat-val mono" style={{ color: stMeta.color }}>
                 {selectedCorridor.utilizationPct.toFixed(1)}%
               </span>
             </div>
@@ -225,7 +241,6 @@ export function TrafficInspector({
             </div>
           </div>
 
-          {/* Bidirectional split */}
           <section className="dock-section">
             <h3 className="section-heading">
               {lang === "ko" ? "양방향 트래픽 흐름 (TX / RX)" : "Directional Balance"}
@@ -241,11 +256,15 @@ export function TrafficInspector({
             <div className="split-bar">
               <div
                 className="split-bar-a"
-                style={{ width: `${selectedCorridor.status === "severed" ? 50 : aToBPct}%` }}
+                style={{
+                  width: `${selectedCorridor.status === "severed" ? 50 : aToBPct}%`,
+                }}
               />
               <div
                 className="split-bar-b"
-                style={{ width: `${selectedCorridor.status === "severed" ? 50 : bToAPct}%` }}
+                style={{
+                  width: `${selectedCorridor.status === "severed" ? 50 : bToAPct}%`,
+                }}
               />
             </div>
             <div className="capacity-note mono">
@@ -256,7 +275,6 @@ export function TrafficInspector({
             </div>
           </section>
 
-          {/* Traffic Class Breakdown */}
           <section className="dock-section">
             <h3 className="section-heading">
               {lang === "ko" ? "트래픽 유형 구성비" : "Traffic Class Mix"}
@@ -295,7 +313,6 @@ export function TrafficInspector({
             </div>
           </section>
 
-          {/* Submarine cables */}
           <section className="dock-section">
             <h3 className="section-heading">
               <Cable size={12} />
@@ -316,12 +333,12 @@ export function TrafficInspector({
     );
   }
 
-  // Country Hub Inspection View
-  if (selectedCountry && countryStats) {
-    const stMeta = STATUS_META[countryStats.status];
+  // City Hub Inspection View
+  if (selectedCity && cityStats) {
+    const stMeta = STATUS_META[cityStats.status];
     const txRatio =
-      countryStats.totalTbps > 0
-        ? (countryStats.outboundTbps / countryStats.totalTbps) * 100
+      cityStats.totalTbps > 0
+        ? (cityStats.outboundTbps / cityStats.totalTbps) * 100
         : 50;
     const maxPeerBw = Math.max(
       1,
@@ -332,14 +349,15 @@ export function TrafficInspector({
       <aside className="side-dock dock-right" id="traffic-inspector">
         <div className="dock-header">
           <div className="inspector-title-row">
-            <span className="country-hero-flag">{selectedCountry.flag}</span>
+            <span className="country-hero-flag">{selectedCity.flag}</span>
             <div>
               <h2 className="inspector-country-name">
-                {lang === "ko" ? selectedCountry.nameKo : selectedCountry.nameEn}
+                {lang === "ko" ? selectedCity.cityKo : selectedCity.cityEn}
+                <span className="inspector-code-tag mono">{selectedCity.code}</span>
               </h2>
               <p className="inspector-country-sub">
-                {lang === "ko" ? selectedCountry.hubCityKo : selectedCountry.hubCityEn} ·{" "}
-                {selectedCountry.ixpName}
+                {lang === "ko" ? selectedCity.countryKo : selectedCity.countryEn} ·{" "}
+                {selectedCity.ixpName}
               </p>
             </div>
           </div>
@@ -363,14 +381,47 @@ export function TrafficInspector({
               {lang === "ko" ? stMeta.labelKo : stMeta.labelEn}
             </span>
             <span className="meta-pill mono">
-              <Cable size={11} />
-              {selectedCountry.submarineLandings}{" "}
-              {lang === "ko" ? "해저케이블 육양" : "landings"}
+              {selectedCity.tier === "tier1" ? "Tier-1 Mega" : "Regional Hub"}
             </span>
             <span className="meta-pill mono">
-              UTC{selectedCountry.utcOffset >= 0 ? `+${selectedCountry.utcOffset}` : selectedCountry.utcOffset}
+              <Cable size={11} />
+              {selectedCity.submarineLandings}{" "}
+              {lang === "ko" ? "육양" : "landings"}
+            </span>
+            <span className="meta-pill mono">
+              UTC
+              {selectedCity.utcOffset >= 0
+                ? `+${selectedCity.utcOffset}`
+                : selectedCity.utcOffset}
             </span>
           </div>
+
+          {sisterCities.length > 1 && (
+            <section className="dock-section">
+              <h3 className="section-heading">
+                {lang === "ko"
+                  ? `${selectedCity.countryKo} 내 거점 도시 (${sisterCities.length})`
+                  : `Hubs in ${selectedCity.countryEn} (${sisterCities.length})`}
+              </h3>
+              <div className="sister-city-strip">
+                {sisterCities.map((sc) => {
+                  const active = sc.code === selectedCity.code;
+                  return (
+                    <button
+                      key={sc.code}
+                      id={`sister-city-${sc.code.toLowerCase()}`}
+                      type="button"
+                      className={`sister-chip ${active ? "is-active" : ""}`}
+                      onClick={() => onSelectCountry(sc.code)}
+                    >
+                      <span>{lang === "ko" ? sc.cityKo : sc.cityEn}</span>
+                      <span className="sister-code mono">{sc.code}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
 
           <div className="stat-grid-2">
             <div className="stat-box">
@@ -378,7 +429,7 @@ export function TrafficInspector({
                 {lang === "ko" ? "총 트래픽 처리량" : "Total Throughput"}
               </span>
               <span className="stat-val mono accent-cyan">
-                {formatTbps(countryStats.totalTbps)}
+                {formatTbps(cityStats.totalTbps)}
               </span>
             </div>
             <div className="stat-box">
@@ -386,18 +437,15 @@ export function TrafficInspector({
                 {lang === "ko" ? "글로벌 비중" : "Global Share"}
               </span>
               <span className="stat-val mono">
-                {countryStats.globalSharePct.toFixed(1)}%
+                {cityStats.globalSharePct.toFixed(1)}%
               </span>
             </div>
             <div className="stat-box">
               <span className="stat-label">
                 {lang === "ko" ? "허브 가동률" : "Utilization"}
               </span>
-              <span
-                className="stat-val mono"
-                style={{ color: stMeta.color }}
-              >
-                {countryStats.utilizationPct.toFixed(1)}%
+              <span className="stat-val mono" style={{ color: stMeta.color }}>
+                {cityStats.utilizationPct.toFixed(1)}%
               </span>
             </div>
             <div className="stat-box">
@@ -405,11 +453,10 @@ export function TrafficInspector({
                 <Timer size={11} />
                 {lang === "ko" ? "평균 왕복 지연" : "Weighted RTT"}
               </span>
-              <span className="stat-val mono">{countryStats.avgRttMs} ms</span>
+              <span className="stat-val mono">{cityStats.avgRttMs} ms</span>
             </div>
           </div>
 
-          {/* TX vs RX balance */}
           <section className="dock-section">
             <h3 className="section-heading">
               {lang === "ko"
@@ -418,10 +465,10 @@ export function TrafficInspector({
             </h3>
             <div className="dir-labels mono">
               <span className="accent-cyan">
-                TX {formatTbps(countryStats.outboundTbps)} ({txRatio.toFixed(0)}%)
+                TX {formatTbps(cityStats.outboundTbps)} ({txRatio.toFixed(0)}%)
               </span>
               <span className="accent-amber">
-                RX {formatTbps(countryStats.inboundTbps)} ({(100 - txRatio).toFixed(0)}%)
+                RX {formatTbps(cityStats.inboundTbps)} ({(100 - txRatio).toFixed(0)}%)
               </span>
             </div>
             <div className="split-bar">
@@ -430,7 +477,6 @@ export function TrafficInspector({
             </div>
           </section>
 
-          {/* Traffic Mix */}
           <section className="dock-section">
             <h3 className="section-heading">
               {lang === "ko" ? "트래픽 유형 비중" : "Traffic Class Breakdown"}
@@ -438,8 +484,8 @@ export function TrafficInspector({
             <div className="mix-stack-bar">
               {CLASSES.map((k) => {
                 const pct =
-                  countryStats.totalTbps > 0
-                    ? (countryStats.mixTbps[k] / countryStats.totalTbps) * 100
+                  cityStats.totalTbps > 0
+                    ? (cityStats.mixTbps[k] / cityStats.totalTbps) * 100
                     : 25;
                 return (
                   <div
@@ -455,8 +501,8 @@ export function TrafficInspector({
             <div className="mix-list">
               {CLASSES.map((k) => {
                 const pct =
-                  countryStats.totalTbps > 0
-                    ? (countryStats.mixTbps[k] / countryStats.totalTbps) * 100
+                  cityStats.totalTbps > 0
+                    ? (cityStats.mixTbps[k] / cityStats.totalTbps) * 100
                     : 0;
                 return (
                   <div key={k} className="mix-row">
@@ -470,7 +516,7 @@ export function TrafficInspector({
                         : TRAFFIC_CLASS_META[k].labelEn}
                     </span>
                     <span className="mono mix-val">
-                      {formatTbps(countryStats.mixTbps[k])}{" "}
+                      {formatTbps(cityStats.mixTbps[k])}{" "}
                       <span className="muted-pct">({Math.round(pct)}%)</span>
                     </span>
                   </div>
@@ -479,13 +525,12 @@ export function TrafficInspector({
             </div>
           </section>
 
-          {/* Connected peer countries */}
           <section className="dock-section">
             <div className="peer-header-row">
               <h3 className="section-heading">
                 {lang === "ko"
-                  ? `연결 국가별 트래픽 (${connectedPeers.length})`
-                  : `Connected Peers (${connectedPeers.length})`}
+                  ? `연결 도시별 트래픽 (${connectedPeers.length})`
+                  : `Connected Cities (${connectedPeers.length})`}
               </h3>
               <select
                 id="peer-sort-select"
@@ -494,7 +539,7 @@ export function TrafficInspector({
                 onChange={(e) =>
                   setPeerSort(e.target.value as "volume" | "rtt" | "util")
                 }
-                aria-label="Sort connected peers"
+                aria-label="Sort connected cities"
               >
                 <option value="volume">
                   {lang === "ko" ? "트래픽순" : "Volume"}
@@ -507,6 +552,10 @@ export function TrafficInspector({
             <div className="peer-list">
               {connectedPeers.map(({ cor, peer, txTbps, rxTbps }) => {
                 const pMeta = STATUS_META[cor.status];
+                const barColor =
+                  cor.scope === "domestic" && cor.status === "normal"
+                    ? "#14b8a6"
+                    : pMeta.color;
                 const pct =
                   cor.status === "severed"
                     ? 0
@@ -520,7 +569,16 @@ export function TrafficInspector({
                   >
                     <div className="peer-row-top">
                       <span className="peer-name">
-                        {peer.flag} {lang === "ko" ? peer.nameKo : peer.nameEn}
+                        {peer.flag} {lang === "ko" ? peer.cityKo : peer.cityEn}{" "}
+                        <span
+                          className={`scope-mini ${cor.scope === "domestic" ? "is-dom" : "is-intl"}`}
+                        >
+                          {cor.scope === "domestic"
+                            ? lang === "ko"
+                              ? "국내"
+                              : "DOM"
+                            : peer.code}
+                        </span>
                       </span>
                       <span
                         className="peer-status-mini"
@@ -536,7 +594,7 @@ export function TrafficInspector({
                     <div className="rank-bar-track">
                       <div
                         className="rank-bar-fill"
-                        style={{ width: `${pct}%`, backgroundColor: pMeta.color }}
+                        style={{ width: `${pct}%`, backgroundColor: barColor }}
                       />
                     </div>
                     <div className="peer-row-bottom mono">
@@ -554,12 +612,12 @@ export function TrafficInspector({
     );
   }
 
-  // Default Global Overview Summary Panel (compact & useful)
-  const topGlobalHubs = [...COUNTRY_HUBS]
-    .map((hub) => ({ hub, st: snapshot.countryStats.get(hub.code)! }))
+  // Default Global Overview Summary Panel
+  const topGlobalCities = [...CITY_HUBS]
+    .map((hub) => ({ hub, st: snapshot.cityStats.get(hub.code)! }))
     .filter((x) => Boolean(x.st))
     .sort((a, b) => b.st.totalTbps - a.st.totalTbps)
-    .slice(0, 5);
+    .slice(0, 6);
 
   return (
     <aside className="side-dock dock-right dock-overview" id="traffic-inspector">
@@ -584,8 +642,8 @@ export function TrafficInspector({
       <div className="dock-body">
         <p className="overview-hint">
           {lang === "ko"
-            ? "지구본 위의 국가, 3D 볼륨 기둥 또는 연결 아크를 클릭하면 송·수신(TX/RX) 양방향 흐름과 지연시간 상세 분석을 볼 수 있습니다."
-            : "Click any country, 3D pillar, or arc tube on the globe to inspect directional TX/RX flow, RTT latency, and submarine cable systems."}
+            ? "전 세계 63개 주요 IXP·해저케이블 육양 도시의 트래픽과 150개 도시간 백본을 클릭해 TX/RX 흐름과 지연시간을 분석할 수 있습니다."
+            : "Click any of the 63 major IXP & submarine landing cities or 150 city-to-city arcs to inspect directional TX/RX flow and RTT latency."}
         </p>
 
         <section className="dock-section">
@@ -636,10 +694,10 @@ export function TrafficInspector({
 
         <section className="dock-section">
           <h3 className="section-heading">
-            {lang === "ko" ? "핵심 거점국 빠른 선택" : "Major Internet Hubs"}
+            {lang === "ko" ? "핵심 메가 허브 도시 Top 6" : "Top 6 Mega-Hub Cities"}
           </h3>
           <div className="overview-hub-list">
-            {topGlobalHubs.map(({ hub, st }) => (
+            {topGlobalCities.map(({ hub, st }) => (
               <button
                 key={hub.code}
                 type="button"
@@ -647,9 +705,15 @@ export function TrafficInspector({
                 onClick={() => onSelectCountry(hub.code)}
               >
                 <span>
-                  {hub.flag} {lang === "ko" ? hub.nameKo : hub.nameEn}
+                  {hub.flag} {lang === "ko" ? hub.cityKo : hub.cityEn}
+                  <span className="rank-country-sub">
+                    {" "}
+                    {lang === "ko" ? hub.countryKo : hub.code}
+                  </span>
                 </span>
-                <span className="mono accent-cyan">{formatTbps(st.totalTbps)}</span>
+                <span className="mono accent-cyan">
+                  {formatTbps(st.totalTbps)}
+                </span>
               </button>
             ))}
           </div>

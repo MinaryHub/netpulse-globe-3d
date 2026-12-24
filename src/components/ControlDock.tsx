@@ -10,7 +10,7 @@ import {
   ListOrdered,
   Sliders,
 } from "lucide-react";
-import { COUNTRY_BY_CODE, COUNTRY_HUBS } from "@/lib/network/countries";
+import { CITY_BY_CODE, CITY_HUBS } from "@/lib/network/countries";
 import { SCENARIO_META, STATUS_META, TRAFFIC_CLASS_META } from "@/lib/network/i18n";
 import { formatTbps } from "@/lib/network/simulation";
 import type {
@@ -18,6 +18,7 @@ import type {
   Language,
   LayerVisibility,
   ScenarioId,
+  ScopeFilter,
   TrafficFilter,
 } from "@/lib/network/types";
 
@@ -25,6 +26,7 @@ interface ControlDockProps {
   snapshot: GlobalNetworkSnapshot;
   scenario: ScenarioId;
   trafficFilter: TrafficFilter;
+  scopeFilter: ScopeFilter;
   minBandwidthTbps: number;
   layers: LayerVisibility;
   lang: Language;
@@ -34,6 +36,7 @@ interface ControlDockProps {
   onToggleCollapse: () => void;
   onChangeScenario: (s: ScenarioId) => void;
   onChangeTrafficFilter: (f: TrafficFilter) => void;
+  onChangeScopeFilter: (s: ScopeFilter) => void;
   onChangeMinBandwidth: (bw: number) => void;
   onToggleLayer: (key: keyof LayerVisibility) => void;
   onSelectCountry: (code: string) => void;
@@ -48,11 +51,13 @@ const SCENARIO_LIST: ScenarioId[] = [
 ];
 
 const FILTER_LIST: TrafficFilter[] = ["all", "video", "cloud", "ai", "realtime"];
+const SCOPE_LIST: ScopeFilter[] = ["all", "international", "domestic"];
 
 export function ControlDock({
   snapshot,
   scenario,
   trafficFilter,
+  scopeFilter,
   minBandwidthTbps,
   layers,
   lang,
@@ -62,30 +67,39 @@ export function ControlDock({
   onToggleCollapse,
   onChangeScenario,
   onChangeTrafficFilter,
+  onChangeScopeFilter,
   onChangeMinBandwidth,
   onToggleLayer,
   onSelectCountry,
   onSelectCorridor,
 }: ControlDockProps) {
   const [tab, setTab] = useState<"controls" | "rankings">("controls");
-  const [rankMode, setRankMode] = useState<"corridors" | "countries">("corridors");
+  const [rankMode, setRankMode] = useState<"corridors" | "cities" | "countries">(
+    "corridors"
+  );
 
   const topCorridors = useMemo(() => {
     return [...snapshot.corridors]
+      .filter((c) => scopeFilter === "all" || c.scope === scopeFilter)
       .sort((a, b) => b.filteredTbps - a.filteredTbps)
-      .slice(0, 12);
-  }, [snapshot.corridors]);
+      .slice(0, 15);
+  }, [snapshot.corridors, scopeFilter]);
 
-  const topCountries = useMemo(() => {
-    return [...COUNTRY_HUBS]
-      .map((hub) => ({ hub, st: snapshot.countryStats.get(hub.code)! }))
+  const topCities = useMemo(() => {
+    return [...CITY_HUBS]
+      .map((hub) => ({ hub, st: snapshot.cityStats.get(hub.code)! }))
       .filter((x) => Boolean(x.st))
       .sort((a, b) => b.st.totalTbps - a.st.totalTbps)
-      .slice(0, 12);
-  }, [snapshot.countryStats]);
+      .slice(0, 15);
+  }, [snapshot.cityStats]);
+
+  const topCountries = useMemo(() => {
+    return snapshot.countryTotals.slice(0, 15);
+  }, [snapshot.countryTotals]);
 
   const maxCorridorBw = topCorridors[0]?.filteredTbps || 1;
-  const maxCountryBw = topCountries[0]?.st.totalTbps || 1;
+  const maxCityBw = topCities[0]?.st.totalTbps || 1;
+  const maxCountryBw = topCountries[0]?.totalTbps || 1;
   const activeScenarioMeta = SCENARIO_META[scenario];
 
   if (collapsed) {
@@ -192,6 +206,50 @@ export function ControlDock({
             )}
           </section>
 
+          {/* Corridor Scope Filter */}
+          <section className="dock-section">
+            <h2 className="section-heading">
+              <span>{lang === "ko" ? "노선 범위 필터" : "Corridor Scope"}</span>
+            </h2>
+            <div className="filter-pills">
+              {SCOPE_LIST.map((s) => {
+                const active = scopeFilter === s;
+                const label =
+                  s === "all"
+                    ? lang === "ko"
+                      ? "전체 (150)"
+                      : "All (150)"
+                    : s === "international"
+                      ? lang === "ko"
+                        ? "국제 해저·장거리"
+                        : "International"
+                      : lang === "ko"
+                        ? "국내 도시간"
+                        : "Domestic";
+                return (
+                  <button
+                    key={s}
+                    id={`scope-filter-${s}`}
+                    type="button"
+                    className={`filter-pill ${active ? "is-active" : ""}`}
+                    onClick={() => onChangeScopeFilter(s)}
+                  >
+                    {s !== "all" && (
+                      <span
+                        className="pill-color-dot"
+                        style={{
+                          backgroundColor:
+                            s === "domestic" ? "#14b8a6" : "#0ea5e9",
+                        }}
+                      />
+                    )}
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
           {/* Traffic Class Filter */}
           <section className="dock-section">
             <h2 className="section-heading">
@@ -267,14 +325,14 @@ export function ControlDock({
                   {
                     key: "arcs",
                     id: "layer-arcs-toggle",
-                    ko: "3D 트래픽 아크 · 패킷",
-                    en: "3D Traffic Arcs & Packets",
+                    ko: "3D 트래픽 아크 · 혜성",
+                    en: "3D Arcs & Comet Streams",
                   },
                   {
                     key: "pillars",
                     id: "layer-pillars-toggle",
-                    ko: "국가 총량 3D 볼륨 기둥",
-                    en: "Country Volume Pillars",
+                    ko: "도시 총량 3D 비콘 기둥",
+                    en: "City Beacon Pillars",
                   },
                   {
                     key: "cables",
@@ -286,7 +344,7 @@ export function ControlDock({
                   {
                     key: "heatmap",
                     id: "layer-heatmap-toggle",
-                    ko: "국가 표면 트래픽 히트맵",
+                    ko: "국가 합산 표면 히트맵",
                     en: "Country Surface Heatmap",
                   },
                   {
@@ -335,14 +393,22 @@ export function ControlDock({
         </div>
       ) : (
         <div className="dock-body">
-          <div className="rank-subtabs">
+          <div className="rank-subtabs-3">
             <button
               id="rank-tab-corridors"
               type="button"
               className={`rank-subtab ${rankMode === "corridors" ? "is-active" : ""}`}
               onClick={() => setRankMode("corridors")}
             >
-              {lang === "ko" ? "국가 간 백본 Top 12" : "Top 12 Corridors"}
+              {lang === "ko" ? "도시 간" : "Trunks"}
+            </button>
+            <button
+              id="rank-tab-cities"
+              type="button"
+              className={`rank-subtab ${rankMode === "cities" ? "is-active" : ""}`}
+              onClick={() => setRankMode("cities")}
+            >
+              {lang === "ko" ? "주요 도시" : "Cities"}
             </button>
             <button
               id="rank-tab-countries"
@@ -350,17 +416,21 @@ export function ControlDock({
               className={`rank-subtab ${rankMode === "countries" ? "is-active" : ""}`}
               onClick={() => setRankMode("countries")}
             >
-              {lang === "ko" ? "거점 국가 Top 12" : "Top 12 Hubs"}
+              {lang === "ko" ? "국가 합산" : "Countries"}
             </button>
           </div>
 
-          {rankMode === "corridors" ? (
+          {rankMode === "corridors" && (
             <div className="rank-list">
               {topCorridors.map((cor, idx) => {
-                const a = COUNTRY_BY_CODE.get(cor.from);
-                const b = COUNTRY_BY_CODE.get(cor.to);
+                const a = CITY_BY_CODE.get(cor.from);
+                const b = CITY_BY_CODE.get(cor.to);
                 if (!a || !b) return null;
                 const stMeta = STATUS_META[cor.status];
+                const barColor =
+                  cor.scope === "domestic" && cor.status === "normal"
+                    ? "#14b8a6"
+                    : stMeta.color;
                 const pct = Math.max(4, (cor.filteredTbps / maxCorridorBw) * 100);
                 const isSelected = selectedCorridorId === cor.id;
                 return (
@@ -373,34 +443,54 @@ export function ControlDock({
                     <div className="rank-item-top">
                       <span className="rank-idx mono">{idx + 1}</span>
                       <span className="rank-name">
-                        {a.flag} {lang === "ko" ? a.nameKo.replace("대한민국", "한국") : a.code}
+                        {a.flag} {lang === "ko" ? a.cityKo : a.code}
                         <span className="rank-arrow">↔</span>
-                        {b.flag} {lang === "ko" ? b.nameKo.replace("대한민국", "한국") : b.code}
+                        {b.flag} {lang === "ko" ? b.cityKo : b.code}
                       </span>
-                      <span className="rank-val mono">{formatTbps(cor.filteredTbps)}</span>
+                      <span className="rank-val mono">
+                        {formatTbps(cor.filteredTbps)}
+                      </span>
                     </div>
                     <div className="rank-bar-track">
                       <div
                         className="rank-bar-fill"
-                        style={{
-                          width: `${pct}%`,
-                          backgroundColor: stMeta.color,
-                        }}
+                        style={{ width: `${pct}%`, backgroundColor: barColor }}
                       />
                     </div>
                     <div className="rank-item-meta mono">
-                      <span>{Math.round(cor.utilizationPct)}% load</span>
-                      <span>{cor.status === "severed" ? (lang === "ko" ? "단선" : "CUT") : `${cor.rttMs} ms`}</span>
+                      <span>
+                        <span
+                          className={`scope-mini ${cor.scope === "domestic" ? "is-dom" : "is-intl"}`}
+                        >
+                          {cor.scope === "domestic"
+                            ? lang === "ko"
+                              ? "국내"
+                              : "DOM"
+                            : lang === "ko"
+                              ? "국제"
+                              : "INTL"}
+                        </span>{" "}
+                        {Math.round(cor.utilizationPct)}% load
+                      </span>
+                      <span>
+                        {cor.status === "severed"
+                          ? lang === "ko"
+                            ? "단선"
+                            : "CUT"
+                          : `${cor.rttMs} ms`}
+                      </span>
                     </div>
                   </button>
                 );
               })}
             </div>
-          ) : (
+          )}
+
+          {rankMode === "cities" && (
             <div className="rank-list">
-              {topCountries.map(({ hub, st }, idx) => {
+              {topCities.map(({ hub, st }, idx) => {
                 const stMeta = STATUS_META[st.status];
-                const pct = Math.max(4, (st.totalTbps / maxCountryBw) * 100);
+                const pct = Math.max(4, (st.totalTbps / maxCityBw) * 100);
                 const isSelected = selectedCountryCode === hub.code;
                 return (
                   <button
@@ -412,9 +502,15 @@ export function ControlDock({
                     <div className="rank-item-top">
                       <span className="rank-idx mono">{idx + 1}</span>
                       <span className="rank-name">
-                        {hub.flag} {lang === "ko" ? hub.nameKo : hub.nameEn}
+                        {hub.flag} {lang === "ko" ? hub.cityKo : hub.cityEn}
+                        <span className="rank-country-sub">
+                          {" "}
+                          {lang === "ko" ? hub.countryKo : hub.code}
+                        </span>
                       </span>
-                      <span className="rank-val mono">{formatTbps(st.totalTbps)}</span>
+                      <span className="rank-val mono">
+                        {formatTbps(st.totalTbps)}
+                      </span>
                     </div>
                     <div className="rank-bar-track">
                       <div
@@ -428,6 +524,51 @@ export function ControlDock({
                     <div className="rank-item-meta mono">
                       <span>{st.globalSharePct.toFixed(1)}% share</span>
                       <span>{st.activePeers} peers</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {rankMode === "countries" && (
+            <div className="rank-list">
+              {topCountries.map((country, idx) => {
+                const stMeta = STATUS_META[country.status];
+                const pct = Math.max(4, (country.totalTbps / maxCountryBw) * 100);
+                return (
+                  <button
+                    key={country.countryCode}
+                    type="button"
+                    className="rank-item"
+                    onClick={() => onSelectCountry(country.topCityCode)}
+                  >
+                    <div className="rank-item-top">
+                      <span className="rank-idx mono">{idx + 1}</span>
+                      <span className="rank-name">
+                        {country.flag}{" "}
+                        {lang === "ko" ? country.countryKo : country.countryEn}
+                        <span className="rank-country-sub">
+                          {" "}
+                          ({country.cityCodes.length})
+                        </span>
+                      </span>
+                      <span className="rank-val mono">
+                        {formatTbps(country.totalTbps)}
+                      </span>
+                    </div>
+                    <div className="rank-bar-track">
+                      <div
+                        className="rank-bar-fill"
+                        style={{
+                          width: `${pct}%`,
+                          backgroundColor: stMeta.color,
+                        }}
+                      />
+                    </div>
+                    <div className="rank-item-meta mono">
+                      <span>{country.globalSharePct.toFixed(1)}% share</span>
+                      <span>{country.cityCodes.join(" · ")}</span>
                     </div>
                   </button>
                 );

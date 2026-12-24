@@ -1,11 +1,12 @@
-import { COUNTRY_BY_CODE, COUNTRY_HUBS } from "./countries";
+import { CITY_BY_CODE, CITY_HUBS } from "./countries";
 import { CORRIDOR_DEFINITIONS } from "./corridors";
 import type {
+  AggregatedCountryStats,
   CorridorStatus,
   GlobalNetworkSnapshot,
   ScenarioId,
+  SimulatedCityStats,
   SimulatedCorridor,
-  SimulatedCountryStats,
   TrafficClass,
   TrafficFilter,
 } from "./types";
@@ -34,8 +35,8 @@ export function haversineDistanceKm(
 
 const CORRIDOR_DISTANCES = new Map<string, number>(
   CORRIDOR_DEFINITIONS.map((cor) => {
-    const a = COUNTRY_BY_CODE.get(cor.from);
-    const b = COUNTRY_BY_CODE.get(cor.to);
+    const a = CITY_BY_CODE.get(cor.from);
+    const b = CITY_BY_CODE.get(cor.to);
     if (!a || !b) return [cor.id, 3000];
     return [cor.id, haversineDistanceKm(a.lat, a.lng, b.lat, b.lng)];
   })
@@ -50,10 +51,6 @@ function circularHourDiff(h1: number, h2: number): number {
   return d > 12 ? 24 - d : d;
 }
 
-/**
- * Computes realistic regional diurnal multiplier (0.58 - 1.34) based on local solar hour.
- * Combines daytime business/cloud peak (14:00) and evening video/CDN prime-time peak (21:30).
- */
 export function getLocalDiurnalFactor(utcHours: number, utcOffset: number): number {
   const localHour = ((utcHours + utcOffset) % 24 + 24) % 24;
   const businessWave = 0.28 * gaussian(circularHourDiff(localHour, 14.0), 3.6);
@@ -91,7 +88,7 @@ export function computeNetworkSnapshot(
   const corridors: SimulatedCorridor[] = [];
   const corridorById = new Map<string, SimulatedCorridor>();
 
-  const countryAcc = new Map<
+  const cityAcc = new Map<
     string,
     {
       outbound: number;
@@ -109,8 +106,8 @@ export function computeNetworkSnapshot(
     }
   >();
 
-  for (const hub of COUNTRY_HUBS) {
-    countryAcc.set(hub.code, {
+  for (const hub of CITY_HUBS) {
+    cityAcc.set(hub.code, {
       outbound: 0,
       inbound: 0,
       filtered: 0,
@@ -143,20 +140,24 @@ export function computeNetworkSnapshot(
   };
 
   for (const def of CORRIDOR_DEFINITIONS) {
-    const hubA = COUNTRY_BY_CODE.get(def.from)!;
-    const hubB = COUNTRY_BY_CODE.get(def.to)!;
-    const distKm = CORRIDOR_DISTANCES.get(def.id) ?? 3000;
-    const opticalDistanceKm = Math.round(distKm * 1.28);
+    const hubA = CITY_BY_CODE.get(def.from)!;
+    const hubB = CITY_BY_CODE.get(def.to)!;
+    const distKm = CORRIDOR_DISTANCES.get(def.id) ?? 2000;
+    const opticalDistanceKm = Math.round(
+      distKm * (def.scope === "domestic" ? 1.18 : 1.28)
+    );
 
     const factorA = getLocalDiurnalFactor(utcHours, hubA.utcOffset);
     const factorB = getLocalDiurnalFactor(utcHours, hubB.utcOffset);
-    const corridorDiurnal = 0.52 * factorA + 0.48 * factorB;
 
     const phaseSeed = (hashSeed(def.id) % 1000) / 1000;
-    const micro = 1 + 0.016 * Math.sin(microJitterPhase * 1.15 + phaseSeed * Math.PI * 2);
+    const micro =
+      1 + 0.015 * Math.sin(microJitterPhase * 1.15 + phaseSeed * Math.PI * 2);
 
-    let forwardTbps = def.baseForwardTbps * (0.45 * factorA + 0.55 * factorB) * micro;
-    let reverseTbps = def.baseReverseTbps * (0.55 * factorA + 0.45 * factorB) * micro;
+    let forwardTbps =
+      def.baseForwardTbps * (0.45 * factorA + 0.55 * factorB) * micro;
+    let reverseTbps =
+      def.baseReverseTbps * (0.55 * factorA + 0.45 * factorB) * micro;
     let capacityTbps = def.capacityTbps;
     let isSevered = false;
     let isRerouted = false;
@@ -166,92 +167,122 @@ export function computeNetworkSnapshot(
 
     const mixShare: Record<TrafficClass, number> = { ...def.mix };
 
-    // Apply scenario physics
+    // Apply city-level scenario physics
     if (scenario === "red_sea_cut") {
       if (def.routeGroup === "red_sea") {
         isSevered = true;
         forwardTbps = 0;
         reverseTbps = 0;
         rerouteNoteKo =
-          "홍해·수에즈 해저 광케이블(SEA-ME-WE·AAE-1) 단선으로 트래픽이 아프리카 희망봉 및 태평양 우회로로 전환되었습니다.";
+          "홍해·수에즈 해저 광케이블(마르세유·팔레르모 ↔ 카이로·제다·두바이·뭄바이) 단선으로 트래픽이 케이프타운·라고스 우회로 및 태평양으로 전환되었습니다.";
         rerouteNoteEn =
-          "Severed in the Red Sea / Suez corridor (SEA-ME-WE / AAE-1). Traffic dynamically shifted to Cape of Good Hope & Trans-Pacific paths.";
+          "Severed in the Red Sea / Suez corridor (Marseille/Palermo ↔ Cairo/Jeddah/Dubai/Mumbai). Shifted to Cape Town/Lagos & Trans-Pacific paths.";
       } else if (def.routeGroup === "africa_cape") {
         forwardTbps *= 1.82;
         reverseTbps *= 1.78;
         isRerouted = true;
         rttPenaltyMs = 92;
-        rerouteNoteKo = "홍해 장애 우회 트래픽 집중 (아프리카 희망봉 2Africa·Equiano 경로, +92ms 지연 증가)";
-        rerouteNoteEn = "Carrying Red Sea reroute overflow via Cape of Good Hope (2Africa / Equiano, +92 ms RTT penalty).";
+        rerouteNoteKo =
+          "홍해 단선 우회 트래픽 집중 (리스본·라고스·케이프타운·몸바사 2Africa 경로, +92ms)";
+        rerouteNoteEn =
+          "Carrying Red Sea reroute overflow via Lisbon/Lagos/Cape Town/Mombasa (+92 ms RTT).";
       } else if (def.routeGroup === "eurasia_terrestrial") {
         forwardTbps *= 1.48;
         reverseTbps *= 1.44;
         isRerouted = true;
         rttPenaltyMs = 46;
-        rerouteNoteKo = "홍해 해저케이블 장애로 유라시아 육상 백본 우회 부하 급증 (+46ms)";
-        rerouteNoteEn = "Absorbing Red Sea failover load on Eurasia terrestrial trunks (+46 ms RTT).";
-      } else if (def.routeGroup === "transpacific" && (def.to === "SG" || def.to === "JP" || def.to === "KR")) {
+        rerouteNoteKo =
+          "홍해 단선으로 유라시아 육상 백본(이스탄불·모스크바·프랑크푸르트) 우회 부하 급증 (+46ms)";
+        rerouteNoteEn =
+          "Absorbing Red Sea failover load on Eurasia terrestrial trunks (+46 ms RTT).";
+      } else if (
+        def.routeGroup === "transpacific" &&
+        (def.to === "SIN" || def.to === "TYO" || def.from === "PUS")
+      ) {
         forwardTbps *= 1.24;
         reverseTbps *= 1.22;
         isRerouted = true;
         rttPenaltyMs = 34;
         rerouteNoteKo = "유럽-아시아 직결 단선으로 태평양 횡단 우회 트래픽 유입";
-        rerouteNoteEn = "Handling Europe-Asia overflow routed eastward across the Pacific.";
+        rerouteNoteEn =
+          "Handling Europe-Asia overflow routed eastward across the Pacific.";
       } else if (def.routeGroup === "transatlantic") {
         forwardTbps *= 1.18;
         reverseTbps *= 1.16;
         isRerouted = true;
         rttPenaltyMs = 14;
-        rerouteNoteKo = "유럽발 아시아 우회 트래픽 대서양 구간 분산";
-        rerouteNoteEn = "Carrying redistributed Europe-to-Asia transit across North Atlantic.";
+        rerouteNoteKo = "유럽발 아시아 우회 트래픽 대서양 도시 간 구간 분산";
+        rerouteNoteEn =
+          "Carrying redistributed Europe-to-Asia transit across North Atlantic cities.";
       }
     } else if (scenario === "transpacific_cut") {
-      if (def.id === "US-JP" || def.id === "US-CN") {
+      if (def.id === "LAX-TYO" || def.id === "SEA-TYO" || def.id === "SEA-SHA") {
         isSevered = true;
         forwardTbps = 0;
         reverseTbps = 0;
         rerouteNoteKo =
-          "북태평양 해구 단층 케이블 장애로 직결 트렁크가 차단되어 남태평양·호주·싱가포르 경로로 우회 중입니다.";
+          "북태평양 해구 케이블 장애로 직결 트렁크(LA/시애틀 ↔ 도쿄·상하이)가 차단되어 괌(GUM)·싱가포르·시드니 경로로 우회 중입니다.";
         rerouteNoteEn =
-          "North Pacific trench trunk severed. Traffic rerouted south via Taiwan, Singapore, Australia & Eurasia.";
-      } else if (def.id === "KR-US" || def.id === "US-TW") {
+          "North Pacific trench trunk severed (LAX/SEA ↔ TYO/SHA). Traffic rerouted via Guam, Singapore & Sydney.";
+      } else if (
+        def.id === "PUS-LAX" ||
+        def.id === "PUS-SEA" ||
+        def.id === "SFO-TYO" ||
+        def.id === "SFO-TPE"
+      ) {
         capacityTbps = def.capacityTbps * 0.44;
         forwardTbps *= 0.62;
         reverseTbps *= 0.6;
         isRerouted = true;
         rttPenaltyMs = 58;
-        rerouteNoteKo = "북태평양 직결 회선 일부 손상으로 대역폭 56% 축소 및 잔여 회선 혼잡 발생";
-        rerouteNoteEn = "Partial trunk loss in North Pacific: 56% capacity degraded with heavy queueing.";
-      } else if (def.routeGroup === "oceania" || def.id === "JP-SG" || def.id === "KR-SG" || def.id === "US-SG" || def.id === "TW-SG") {
+        rerouteNoteKo =
+          "북태평양 직결 회선 일부 손상으로 대역폭 56% 축소 및 잔여 회선 혼잡 발생";
+        rerouteNoteEn =
+          "Partial trunk loss in North Pacific: 56% capacity degraded with heavy queueing.";
+      } else if (
+        def.from === "GUM" ||
+        def.to === "GUM" ||
+        def.routeGroup === "oceania" ||
+        def.id === "PUS-SIN" ||
+        def.id === "TYO-SIN" ||
+        def.id === "LAX-SIN"
+      ) {
         forwardTbps *= 1.56;
         reverseTbps *= 1.52;
         isRerouted = true;
         rttPenaltyMs = 74;
-        rerouteNoteKo = "북태평양 장애로 남태평양·싱가포르·호주 경유 우회 트래픽 집중 (+74ms)";
-        rerouteNoteEn = "Absorbing North Pacific failover traffic via South Pacific / SG / AU (+74 ms RTT).";
-      } else if (def.routeGroup === "red_sea" || def.routeGroup === "eurasia_terrestrial") {
-        forwardTbps *= 1.32;
-        reverseTbps *= 1.29;
+        rerouteNoteKo =
+          "북태평양 장애로 괌 중계 허브·싱가포르·시드니 남태평양 우회 트래픽 집중 (+74ms)";
+        rerouteNoteEn =
+          "Absorbing North Pacific failover traffic via Guam, Singapore & Sydney (+74 ms RTT).";
+      } else if (
+        def.routeGroup === "red_sea" ||
+        def.routeGroup === "eurasia_terrestrial"
+      ) {
+        forwardTbps *= 1.3;
+        reverseTbps *= 1.27;
         isRerouted = true;
         rttPenaltyMs = 42;
         rerouteNoteKo = "동아시아발 미주 트래픽 유라시아·홍해 서향 우회 유입";
-        rerouteNoteEn = "Carrying westward East Asia → US rerouted traffic across Eurasia & Red Sea.";
+        rerouteNoteEn =
+          "Carrying westward East Asia → Americas failover via Eurasia & Red Sea.";
       }
     } else if (scenario === "global_surge") {
-      // Volumetric live-stream + AI sync + DDoS surge on top IXP hubs
-      const majorBoost = def.capacityTbps >= 50 ? 1.58 : 1.38;
+      const majorBoost = def.capacityTbps >= 50 ? 1.54 : 1.36;
       forwardTbps *= majorBoost;
       reverseTbps *= majorBoost * 0.96;
       mixShare.video = Math.min(0.62, mixShare.video + 0.14);
       mixShare.ai = Math.min(0.45, mixShare.ai + 0.08);
-      const sum = mixShare.video + mixShare.cloud + mixShare.ai + mixShare.realtime;
+      const sum =
+        mixShare.video + mixShare.cloud + mixShare.ai + mixShare.realtime;
       for (const k of TRAFFIC_CLASSES) mixShare[k] /= sum;
       rttPenaltyMs = def.capacityTbps >= 60 ? 28 : 16;
-      rerouteNoteKo = "글로벌 라이브 스트리밍 피크 및 볼륨메트릭 트래픽 급증으로 백본 포화 주의";
-      rerouteNoteEn = "Global live-stream peak & volumetric burst driving elevated trunk utilization.";
+      rerouteNoteKo =
+        "글로벌 라이브 스트리밍 피크 및 볼륨메트릭 트래픽 급증으로 주요 도시 백본 포화 주의";
+      rerouteNoteEn =
+        "Global live-stream peak & volumetric burst driving elevated city trunk utilization.";
     }
 
-    // Clamp slightly below physical cap unless severely stressed (cap visual at 99.4%)
     const rawTotal = forwardTbps + reverseTbps;
     const maxRenderable = capacityTbps * 0.994;
     if (!isSevered && rawTotal > maxRenderable && capacityTbps > 0) {
@@ -265,8 +296,7 @@ export function computeNetworkSnapshot(
       ? 0
       : Math.min(100, (totalTbps / Math.max(1, capacityTbps)) * 100);
 
-    // Silica optical fiber speed ~200 km/ms => round trip = (2 * opticalDistanceKm) / 200 = opticalDistanceKm / 100
-    const baseRtt = opticalDistanceKm / 100 + 8;
+    const baseRtt = opticalDistanceKm / 100 + (def.scope === "domestic" ? 4 : 8);
     const queuePenalty =
       utilizationPct > 76 ? Math.pow((utilizationPct - 76) / 9, 2) * 6.5 : 0;
     const rttMs = isSevered ? 0 : Math.round(baseRtt + queuePenalty + rttPenaltyMs);
@@ -286,13 +316,11 @@ export function computeNetworkSnapshot(
     const filteredReverseTbps = reverseTbps * classMultiplier;
     const filteredTbps = totalTbps * classMultiplier;
 
-    // Slight diurnal bias check so corridorDiurnal isn't unused
-    void corridorDiurnal;
-
     const sim: SimulatedCorridor = {
       id: def.id,
       from: def.from,
       to: def.to,
+      scope: def.scope,
       routeGroup: def.routeGroup,
       cableNames: def.cableNames,
       forwardTbps,
@@ -330,9 +358,8 @@ export function computeNetworkSnapshot(
     if (status === "congested") congestedCorridorCount++;
     if (status === "rerouted") reroutedCorridorCount++;
 
-    // Accumulate country stats (from = outbound forward / inbound reverse)
-    const accA = countryAcc.get(def.from)!;
-    const accB = countryAcc.get(def.to)!;
+    const accA = cityAcc.get(def.from)!;
+    const accB = cityAcc.get(def.to)!;
 
     accA.outbound += forwardTbps;
     accA.inbound += reverseTbps;
@@ -375,14 +402,35 @@ export function computeNetworkSnapshot(
     }
   }
 
-  const countryStats = new Map<string, SimulatedCountryStats>();
-  const sumCountryTraffic = Array.from(countryAcc.values()).reduce(
+  const cityStats = new Map<string, SimulatedCityStats>();
+  const sumCityTraffic = Array.from(cityAcc.values()).reduce(
     (s, a) => s + a.outbound + a.inbound,
     0
   );
 
-  for (const hub of COUNTRY_HUBS) {
-    const acc = countryAcc.get(hub.code)!;
+  const countryAggMap = new Map<
+    string,
+    {
+      countryCode: string;
+      isoNumeric: string;
+      countryKo: string;
+      countryEn: string;
+      flag: string;
+      cityCodes: string[];
+      topCityCode: string;
+      topCityTbps: number;
+      totalTbps: number;
+      outboundTbps: number;
+      inboundTbps: number;
+      hasCongested: boolean;
+      hasRerouted: boolean;
+      hasElevated: boolean;
+    }
+  >();
+  const countryTbpsByIso = new Map<string, number>();
+
+  for (const hub of CITY_HUBS) {
+    const acc = cityAcc.get(hub.code)!;
     const totalTbps = acc.outbound + acc.inbound;
     const effectiveCap = Math.max(hub.peakCapacityTbps, acc.incidentCapacity);
     const utilizationPct = Math.min(
@@ -400,7 +448,7 @@ export function computeNetworkSnapshot(
               ? "elevated"
               : "normal";
 
-    countryStats.set(hub.code, {
+    cityStats.set(hub.code, {
       code: hub.code,
       outboundTbps: acc.outbound,
       inboundTbps: acc.inbound,
@@ -409,7 +457,7 @@ export function computeNetworkSnapshot(
       peakCapacityTbps: effectiveCap,
       utilizationPct,
       globalSharePct:
-        sumCountryTraffic > 0 ? (totalTbps / sumCountryTraffic) * 100 : 0,
+        sumCityTraffic > 0 ? (totalTbps / sumCityTraffic) * 100 : 0,
       avgRttMs:
         acc.rttWeight > 0 ? Math.round(acc.rttWeightedSum / acc.rttWeight) : 0,
       activePeers: acc.activePeers,
@@ -417,7 +465,70 @@ export function computeNetworkSnapshot(
       status,
       mixTbps: acc.mixTbps,
     });
+
+    const iso = hub.isoNumeric.padStart(3, "0");
+    countryTbpsByIso.set(iso, (countryTbpsByIso.get(iso) ?? 0) + totalTbps);
+
+    const existing = countryAggMap.get(hub.countryCode);
+    if (!existing) {
+      countryAggMap.set(hub.countryCode, {
+        countryCode: hub.countryCode,
+        isoNumeric: iso,
+        countryKo: hub.countryKo,
+        countryEn: hub.countryEn,
+        flag: hub.flag,
+        cityCodes: [hub.code],
+        topCityCode: hub.code,
+        topCityTbps: totalTbps,
+        totalTbps,
+        outboundTbps: acc.outbound,
+        inboundTbps: acc.inbound,
+        hasCongested: status === "congested" || status === "severed",
+        hasRerouted: status === "rerouted",
+        hasElevated: status === "elevated",
+      });
+    } else {
+      existing.cityCodes.push(hub.code);
+      existing.totalTbps += totalTbps;
+      existing.outboundTbps += acc.outbound;
+      existing.inboundTbps += acc.inbound;
+      if (totalTbps > existing.topCityTbps) {
+        existing.topCityTbps = totalTbps;
+        existing.topCityCode = hub.code;
+      }
+      if (status === "congested" || status === "severed") {
+        existing.hasCongested = true;
+      }
+      if (status === "rerouted") existing.hasRerouted = true;
+      if (status === "elevated") existing.hasElevated = true;
+    }
   }
+
+  const countryTotals: AggregatedCountryStats[] = Array.from(
+    countryAggMap.values()
+  )
+    .map((c) => ({
+      countryCode: c.countryCode,
+      isoNumeric: c.isoNumeric,
+      countryKo: c.countryKo,
+      countryEn: c.countryEn,
+      flag: c.flag,
+      cityCodes: c.cityCodes,
+      topCityCode: c.topCityCode,
+      totalTbps: c.totalTbps,
+      outboundTbps: c.outboundTbps,
+      inboundTbps: c.inboundTbps,
+      globalSharePct:
+        sumCityTraffic > 0 ? (c.totalTbps / sumCityTraffic) * 100 : 0,
+      status: (c.hasCongested
+        ? "congested"
+        : c.hasRerouted
+          ? "rerouted"
+          : c.hasElevated
+            ? "elevated"
+            : "normal") as CorridorStatus,
+    }))
+    .sort((a, b) => b.totalTbps - a.totalTbps);
 
   return {
     utcHours,
@@ -433,14 +544,13 @@ export function computeNetworkSnapshot(
       globalRttWeight > 0 ? Math.round(globalRttWeighted / globalRttWeight) : 0,
     corridors,
     corridorById,
-    countryStats,
+    cityStats,
+    countryTotals,
+    countryTbpsByIso,
     classTotalsTbps,
   };
 }
 
-/**
- * Generates 24 hourly samples for the global traffic SVG curve on the bottom timeline.
- */
 export function computeDiurnalCurve(scenario: ScenarioId): number[] {
   const pts: number[] = [];
   for (let h = 0; h < 24; h++) {
@@ -452,7 +562,9 @@ export function computeDiurnalCurve(scenario: ScenarioId): number[] {
 
 export function getCurrentUtcHours(): number {
   const now = new Date();
-  return now.getUTCHours() + now.getUTCMinutes() / 60 + now.getUTCSeconds() / 3600;
+  return (
+    now.getUTCHours() + now.getUTCMinutes() / 60 + now.getUTCSeconds() / 3600
+  );
 }
 
 export function formatClock(hours: number): string {
@@ -466,10 +578,4 @@ export function formatTbps(val: number): string {
   if (val >= 1000) return `${(val / 1000).toFixed(2)} Pbps`;
   if (val >= 100) return `${val.toFixed(0)} Tbps`;
   return `${val.toFixed(1)} Tbps`;
-}
-
-export function formatTbpsNumber(val: number): string {
-  if (val >= 1000) return `${(val / 1000).toFixed(2)}`;
-  if (val >= 100) return `${val.toFixed(0)}`;
-  return `${val.toFixed(1)}`;
 }

@@ -11,19 +11,20 @@ import * as topojson from "topojson-client";
 import type { GeometryCollection, Topology } from "topojson-specification";
 import countriesAtlas from "world-atlas/countries-50m.json";
 import {
-  COUNTRY_BY_CODE,
-  COUNTRY_BY_ISO_NUMERIC,
-  COUNTRY_HUBS,
+  CITIES_BY_ISO_NUMERIC,
+  CITY_BY_CODE,
+  CITY_HUBS,
 } from "@/lib/network/countries";
 import { CORRIDOR_DEFINITIONS } from "@/lib/network/corridors";
 import { STATUS_META } from "@/lib/network/i18n";
 import { formatTbps } from "@/lib/network/simulation";
 import type {
-  CountryHub,
+  CityHub,
   GlobalNetworkSnapshot,
   Language,
   LayerVisibility,
   ScenarioId,
+  ScopeFilter,
   SubmarineCableBundle,
 } from "@/lib/network/types";
 
@@ -39,6 +40,7 @@ export interface NetworkGlobeCanvasProps {
   scenario: ScenarioId;
   lang: Language;
   layers: LayerVisibility;
+  scopeFilter: ScopeFilter;
   minBandwidthTbps: number;
   selectedCountryCode: string | null;
   selectedCorridorId: string | null;
@@ -54,7 +56,7 @@ const GLOBE_RADIUS = 1.0;
 const ARC_SEGMENTS = 64; // 65 rings for silky-smooth parabolic curves
 const ARC_RADIAL_SIDES = 6;
 const COMET_TAIL_COUNT = 3; // Head + 2 trailing spark particles
-const MAX_PACKETS = 7200; // 2400 directional comets * 3 points
+const MAX_PACKETS = 9000; // 3000 directional comets * 3 points
 const MAX_COMETS = MAX_PACKETS / COMET_TAIL_COUNT;
 const UP_VEC = new THREE.Vector3(0, 1, 0);
 
@@ -117,20 +119,20 @@ function getSubsolarVectorFromUtcHour(utcHours: number): THREE.Vector3 {
 }
 
 function getHeatmapColor(totalTbps: number, isNight: boolean): string {
-  const norm = Math.min(1, Math.pow(totalTbps / 420, 0.6));
+  const norm = Math.min(1, Math.pow(totalTbps / 1400, 0.52));
   let r: number;
   let g: number;
   let b: number;
-  if (norm < 0.52) {
-    const t = norm / 0.52;
-    r = Math.round(12 + t * 18);
-    g = Math.round(68 + t * 102);
-    b = Math.round(108 + t * 92);
+  if (norm < 0.58) {
+    const t = norm / 0.58;
+    r = Math.round(12 + t * 24);
+    g = Math.round(68 + t * 116);
+    b = Math.round(112 + t * 94);
   } else {
-    const t = (norm - 0.52) / 0.48;
-    r = Math.round(30 + t * 188);
-    g = Math.round(170 - t * 38);
-    b = Math.round(200 - t * 165);
+    const t = (norm - 0.58) / 0.42;
+    r = Math.round(36 + t * 184);
+    g = Math.round(184 - t * 44);
+    b = Math.round(206 - t * 162);
   }
   const alpha = isNight ? 0.22 + norm * 0.34 : 0.24 + norm * 0.38;
   return `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(2)})`;
@@ -327,7 +329,7 @@ function buildCountryGeography() {
         borderPositions,
       });
 
-      if (COUNTRY_BY_ISO_NUMERIC.has(isoNumeric)) {
+      if (CITIES_BY_ISO_NUMERIC.has(isoNumeric)) {
         const existing = countryBorderMap.get(isoNumeric);
         if (existing) {
           const merged = new Float32Array(
@@ -641,14 +643,14 @@ function buildEarthTexturePainter(
     nctx.save();
     nctx.strokeStyle = "rgba(251, 191, 36, 0.14)";
     nctx.lineWidth = 0.9 * scale;
-    for (let i = 0; i < COUNTRY_HUBS.length; i++) {
-      for (let j = i + 1; j < COUNTRY_HUBS.length; j++) {
-        const a = COUNTRY_HUBS[i];
-        const b = COUNTRY_HUBS[j];
+    for (let i = 0; i < CITY_HUBS.length; i++) {
+      for (let j = i + 1; j < CITY_HUBS.length; j++) {
+        const a = CITY_HUBS[i];
+        const b = CITY_HUBS[j];
         const dLng = Math.abs(a.lng - b.lng);
         const dLat = Math.abs(a.lat - b.lat);
-        if (dLng > 28 || dLat > 20) continue;
-        if (Math.hypot(dLng, dLat) < 18) {
+        if (dLng > 24 || dLat > 16) continue;
+        if (Math.hypot(dLng, dLat) < 16) {
           nctx.beginPath();
           nctx.moveTo(px(a.lng), py(a.lat));
           nctx.lineTo(px(b.lng), py(b.lat));
@@ -657,9 +659,9 @@ function buildEarthTexturePainter(
       }
     }
 
-    // Night-side city light blooms around the 42 major hubs
-    for (let i = 0; i < COUNTRY_HUBS.length; i++) {
-      const hub = COUNTRY_HUBS[i];
+    // Night-side city light blooms around the 63 major city hubs
+    for (let i = 0; i < CITY_HUBS.length; i++) {
+      const hub = CITY_HUBS[i];
       const cx = px(hub.lng);
       const cy = py(hub.lat);
       const rad = (12 + Math.sqrt(hub.peakCapacityTbps / 680) * 20) * scale;
@@ -726,7 +728,7 @@ function buildEarthTexturePainter(
   };
 }
 
-function buildArcGeometryAndFrames(fromHub: CountryHub, toHub: CountryHub) {
+function buildArcGeometryAndFrames(fromHub: CityHub, toHub: CityHub) {
   const va = latLngToVector3(fromHub.lat, fromHub.lng, 1).normalize();
   const vb = latLngToVector3(toHub.lat, toHub.lng, 1).normalize();
   const dot = THREE.MathUtils.clamp(va.dot(vb), -1, 1);
@@ -739,7 +741,7 @@ function buildArcGeometryAndFrames(fromHub: CountryHub, toHub: CountryHub) {
   }
   axis.normalize();
 
-  const peakAlt = 0.044 + Math.pow(angularDist / Math.PI, 0.82) * 0.34;
+  const peakAlt = 0.022 + Math.pow(angularDist / Math.PI, 0.78) * 0.34;
   const points: THREE.Vector3[] = [];
   const tangents: THREE.Vector3[] = [];
   const normals: THREE.Vector3[] = [];
@@ -884,6 +886,7 @@ export function NetworkGlobeCanvas({
   scenario,
   lang,
   layers,
+  scopeFilter,
   minBandwidthTbps,
   selectedCountryCode,
   selectedCorridorId,
@@ -904,6 +907,7 @@ export function NetworkGlobeCanvas({
     scenario,
     lang,
     layers,
+    scopeFilter,
     minBandwidthTbps,
     selectedCountryCode,
     selectedCorridorId,
@@ -919,6 +923,7 @@ export function NetworkGlobeCanvas({
       scenario,
       lang,
       layers,
+      scopeFilter,
       minBandwidthTbps,
       selectedCountryCode,
       selectedCorridorId,
@@ -932,6 +937,7 @@ export function NetworkGlobeCanvas({
     scenario,
     lang,
     layers,
+    scopeFilter,
     minBandwidthTbps,
     selectedCountryCode,
     selectedCorridorId,
@@ -1346,16 +1352,16 @@ export function NetworkGlobeCanvas({
         // Submarine cable layer gracefully remains empty if unavailable
       });
 
-    // 4. Holographic Energy-Beacon Country Pillars + Crown Nodes + Expanding Sonar Rings
-    const pillarColorsArr = new Float32Array(COUNTRY_HUBS.length * 3);
-    const pillarIntensityArr = new Float32Array(COUNTRY_HUBS.length);
+    // 4. Holographic Energy-Beacon City Pillars + Crown Nodes + Expanding Sonar Rings
+    const pillarColorsArr = new Float32Array(CITY_HUBS.length * 3);
+    const pillarIntensityArr = new Float32Array(CITY_HUBS.length);
     const pillarColorAttr = new THREE.InstancedBufferAttribute(pillarColorsArr, 3);
     const pillarIntensityAttr = new THREE.InstancedBufferAttribute(
       pillarIntensityArr,
       1
     );
 
-    const pillarBaseGeom = new THREE.CylinderGeometry(0.0062, 0.0108, 1.0, 8, 1, false);
+    const pillarBaseGeom = new THREE.CylinderGeometry(0.0046, 0.0084, 1.0, 8, 1, false);
     pillarBaseGeom.translate(0, 0.5, 0);
     pillarBaseGeom.setAttribute("aInstanceColor", pillarColorAttr);
     pillarBaseGeom.setAttribute("aIntensity", pillarIntensityAttr);
@@ -1408,15 +1414,15 @@ export function NetworkGlobeCanvas({
     const pillarMesh = new THREE.InstancedMesh(
       pillarBaseGeom,
       pillarMat,
-      COUNTRY_HUBS.length
+      CITY_HUBS.length
     );
     pillarMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     scene.add(pillarMesh);
 
     // Beacon Crown Orbs perched precisely at pillar tips (bloom catchers!)
-    const crownColorArr = new Float32Array(COUNTRY_HUBS.length * 3);
+    const crownColorArr = new Float32Array(CITY_HUBS.length * 3);
     const crownColorAttr = new THREE.InstancedBufferAttribute(crownColorArr, 3);
-    const crownGeom = new THREE.SphereGeometry(0.0085, 12, 10);
+    const crownGeom = new THREE.SphereGeometry(0.0068, 12, 10);
     crownGeom.setAttribute("aInstanceColor", crownColorAttr);
     const crownMat = new THREE.ShaderMaterial({
       transparent: true,
@@ -1449,21 +1455,21 @@ export function NetworkGlobeCanvas({
     const crownMesh = new THREE.InstancedMesh(
       crownGeom,
       crownMat,
-      COUNTRY_HUBS.length
+      CITY_HUBS.length
     );
     crownMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     scene.add(crownMesh);
 
     // Animated Expanding Sonar Rings at Hub Bases
-    const ringColorArr = new Float32Array(COUNTRY_HUBS.length * 3);
-    const ringPhaseArr = new Float32Array(COUNTRY_HUBS.length);
-    for (let i = 0; i < COUNTRY_HUBS.length; i++) {
+    const ringColorArr = new Float32Array(CITY_HUBS.length * 3);
+    const ringPhaseArr = new Float32Array(CITY_HUBS.length);
+    for (let i = 0; i < CITY_HUBS.length; i++) {
       ringPhaseArr[i] = (i * 0.27) % 1;
     }
     const ringColorAttr = new THREE.InstancedBufferAttribute(ringColorArr, 3);
     const ringPhaseAttr = new THREE.InstancedBufferAttribute(ringPhaseArr, 1);
 
-    const ringGeom = new THREE.PlaneGeometry(0.088, 0.088);
+    const ringGeom = new THREE.PlaneGeometry(0.068, 0.068);
     ringGeom.setAttribute("aInstanceColor", ringColorAttr);
     ringGeom.setAttribute("aPhase", ringPhaseAttr);
     const ringMat = new THREE.ShaderMaterial({
@@ -1511,12 +1517,12 @@ export function NetworkGlobeCanvas({
     const hubRings = new THREE.InstancedMesh(
       ringGeom,
       ringMat,
-      COUNTRY_HUBS.length
+      CITY_HUBS.length
     );
     hubRings.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     scene.add(hubRings);
 
-    const hubNormals = COUNTRY_HUBS.map((h) =>
+    const hubNormals = CITY_HUBS.map((h) =>
       latLngToVector3(h.lat, h.lng, 1).normalize()
     );
     const hubBaseQuats = hubNormals.map((n) =>
@@ -1525,7 +1531,7 @@ export function NetworkGlobeCanvas({
     const hubRingQuats = hubNormals.map((n) =>
       new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), n)
     );
-    const hubBasePositions = COUNTRY_HUBS.map((h) =>
+    const hubBasePositions = CITY_HUBS.map((h) =>
       latLngToVector3(h.lat, h.lng, GLOBE_RADIUS + 0.002)
     );
 
@@ -1586,8 +1592,8 @@ export function NetworkGlobeCanvas({
 
     for (let i = 0; i < CORRIDOR_DEFINITIONS.length; i++) {
       const def = CORRIDOR_DEFINITIONS[i];
-      const hubA = COUNTRY_BY_CODE.get(def.from);
-      const hubB = COUNTRY_BY_CODE.get(def.to);
+      const hubA = CITY_BY_CODE.get(def.from);
+      const hubB = CITY_BY_CODE.get(def.to);
       if (!hubA || !hubB) continue;
 
       const built = buildArcGeometryAndFrames(hubA, hubB);
@@ -1705,6 +1711,7 @@ export function NetworkGlobeCanvas({
       const {
         snapshot: snap,
         layers: curLayers,
+        scopeFilter: curScope,
         minBandwidthTbps: minBw,
         selectedCountryCode: selCountry,
         selectedCorridorId: selCorridor,
@@ -1729,20 +1736,15 @@ export function NetworkGlobeCanvas({
       arcsGroup.visible = curLayers.arcs;
       packetPoints.visible = curLayers.arcs;
 
-      // Update Choropleth heatmap texture only when bucket changes
-      const selHub = selCountry ? COUNTRY_BY_CODE.get(selCountry) : null;
+      // Update Choropleth heatmap texture using country-aggregated ISO totals
+      const selHub = selCountry ? CITY_BY_CODE.get(selCountry) : null;
       const hmBucket = Math.floor(snap.utcHours * 2);
       const hmKey = `${curLayers.heatmap ? 1 : 0}|${snap.scenario}|${hmBucket}|${selCountry ?? ""}`;
       if (hmKey !== lastHeatmapKeyRef.current) {
         lastHeatmapKeyRef.current = hmKey;
         if (curLayers.heatmap) {
-          const isoMap = new Map<string, number>();
-          for (const hub of COUNTRY_HUBS) {
-            const st = snap.countryStats.get(hub.code);
-            if (st) isoMap.set(hub.isoNumeric.padStart(3, "0"), st.totalTbps);
-          }
           earthPainter.repaint(
-            isoMap,
+            snap.countryTbpsByIso,
             selHub ? selHub.isoNumeric.padStart(3, "0") : null
           );
         } else {
@@ -1753,9 +1755,9 @@ export function NetworkGlobeCanvas({
         }
       }
 
-      // Highlight 3D border for selected or hovered country
+      // Highlight 3D border for selected or hovered city's country
       const borderCode = hovCountry || selCountry;
-      const borderHub = borderCode ? COUNTRY_BY_CODE.get(borderCode) : null;
+      const borderHub = borderCode ? CITY_BY_CODE.get(borderCode) : null;
       if (borderHub) {
         const bPos = countryBorderMap.get(borderHub.isoNumeric.padStart(3, "0"));
         if (bPos && bPos.length > 0) {
@@ -1791,11 +1793,11 @@ export function NetworkGlobeCanvas({
       }
 
       // Update Holographic Pillars, Crown Orbs & Sonar Rings
-      for (let i = 0; i < COUNTRY_HUBS.length; i++) {
-        const hub = COUNTRY_HUBS[i];
-        const st = snap.countryStats.get(hub.code);
+      for (let i = 0; i < CITY_HUBS.length; i++) {
+        const hub = CITY_HUBS[i];
+        const st = snap.cityStats.get(hub.code);
         const total = st?.totalTbps ?? 0;
-        const heightScale = 0.028 + Math.sqrt(Math.max(0, total) / 540) * 0.27;
+        const heightScale = 0.022 + Math.sqrt(Math.max(0, total) / 480) * 0.25;
         const isFocus =
           hub.code === selCountry ||
           hub.code === hovCountry ||
@@ -1804,10 +1806,12 @@ export function NetworkGlobeCanvas({
           (selCountry !== null || selCorridor !== null) && !isFocus;
         const thickness =
           hub.code === selCountry || hub.code === hovCountry
-            ? 1.5
+            ? 1.55
             : dimmed
-              ? 0.65
-              : 1.0;
+              ? 0.6
+              : hub.tier === "tier1"
+                ? 1.05
+                : 0.82;
 
         dummyObj.position.copy(hubBasePositions[i]);
         dummyObj.quaternion.copy(hubBaseQuats[i]);
@@ -1823,8 +1827,8 @@ export function NetworkGlobeCanvas({
           hub.code === selCountry || hub.code === hovCountry
             ? 1.55
             : dimmed
-              ? 0.45
-              : 0.92 + Math.min(0.45, total / 800);
+              ? 0.42
+              : (hub.tier === "tier1" ? 1.0 : 0.78) + Math.min(0.4, total / 750);
         dummyObj.scale.setScalar(crownScale);
         dummyObj.updateMatrix();
         crownMesh.setMatrixAt(i, dummyObj.matrix);
@@ -1837,7 +1841,7 @@ export function NetworkGlobeCanvas({
           pillarIntensityArr[i] = 1.15;
         } else if (dimmed) {
           tmpColorA.setHex(0x1b3a5f);
-          pillarIntensityArr[i] = 0.22;
+          pillarIntensityArr[i] = 0.2;
         } else if (st?.status === "congested" || st?.status === "severed") {
           tmpColorA.setHex(0xf43f5e);
           pillarIntensityArr[i] = 1.08;
@@ -1849,7 +1853,7 @@ export function NetworkGlobeCanvas({
           pillarIntensityArr[i] = 0.94;
         } else {
           tmpColorA.setHex(0x06b6d4);
-          pillarIntensityArr[i] = 0.85;
+          pillarIntensityArr[i] = 0.84;
         }
 
         pillarColorsArr[i * 3] = tmpColorA.r;
@@ -1864,10 +1868,10 @@ export function NetworkGlobeCanvas({
         dummyObj.position.copy(hubBasePositions[i]);
         dummyObj.quaternion.copy(hubRingQuats[i]);
         const ringScale = isFocus
-          ? 1.38 + Math.sqrt(total / 600) * 0.85
+          ? 1.32 + Math.sqrt(total / 600) * 0.8
           : dimmed
-            ? 0.52
-            : 0.96 + Math.sqrt(total / 750) * 0.35;
+            ? 0.48
+            : (hub.tier === "tier1" ? 1.0 : 0.72) + Math.sqrt(total / 800) * 0.3;
         dummyObj.scale.set(ringScale, ringScale, 1);
         dummyObj.updateMatrix();
         hubRings.setMatrixAt(i, dummyObj.matrix);
@@ -1900,11 +1904,13 @@ export function NetworkGlobeCanvas({
           (cor.from === selCountry || cor.to === selCountry);
         const isSevered = cor.status === "severed";
 
+        const scopeMatches = curScope === "all" || cor.scope === curScope;
         const passesFilter =
-          cor.filteredTbps >= minBw ||
           isCorSelected ||
-          isConnectedToSelCountry ||
-          isSevered;
+          (scopeMatches &&
+            (cor.filteredTbps >= minBw ||
+              isConnectedToSelCountry ||
+              isSevered));
 
         arc.mesh.visible = passesFilter;
         if (!passesFilter) continue;
@@ -1913,10 +1919,9 @@ export function NetworkGlobeCanvas({
         const isHighlighted =
           isCorSelected || (selCorridor === null && isConnectedToSelCountry);
 
-        // Refined slender optical filaments (avoids blown-out white ribbons)
         const baseRadius = isSevered
           ? 0.0019
-          : (0.00085 + Math.sqrt(Math.max(0.5, cor.filteredTbps) / 145) * 0.0044) *
+          : (0.00078 + Math.sqrt(Math.max(0.5, cor.filteredTbps) / 150) * 0.004) *
             (isHighlighted ? 1.38 : 1.0);
 
         if (isHighlighted && selCountry) {
@@ -1928,6 +1933,10 @@ export function NetworkGlobeCanvas({
             tmpColorA.setHex(cor.status === "congested" ? 0xf43f5e : 0xffb830);
             tmpColorB.setHex(0x22f0ff);
           }
+        } else if (cor.scope === "domestic" && cor.status === "normal") {
+          // Subtle emerald-teal hue for domestic inter-city inland backbones
+          tmpColorA.setHex(0x14b8a6);
+          tmpColorB.copy(tmpColorA);
         } else {
           getStatusColor(cor.status, cor.utilizationPct, tmpColorA);
           tmpColorB.copy(tmpColorA);
@@ -1946,18 +1955,20 @@ export function NetworkGlobeCanvas({
             ? 0.78
             : isSevered
               ? 0.42
-              : 0.06;
+              : 0.055;
         } else {
           arc.material.uniforms.uOpacity.value = isSevered
             ? 0.84
             : cor.status === "congested" || cor.status === "rerouted"
               ? 0.68
-              : 0.38 + Math.min(0.24, cor.filteredTbps / 150);
+              : cor.scope === "domestic"
+                ? 0.42
+                : 0.36 + Math.min(0.24, cor.filteredTbps / 150);
         }
 
         if (isSevered || (!isHighlighted && focusMode)) continue;
 
-        const maxCountPerLane = isHighlighted ? 18 : 10;
+        const maxCountPerLane = isHighlighted ? 16 : 8;
         const fwdCount = Math.min(
           maxCountPerLane,
           Math.max(
@@ -2088,31 +2099,48 @@ export function NetworkGlobeCanvas({
       };
     };
 
-    const resolveCountryFromLatLng = (
+    const resolveCityFromLatLng = (
       lat: number,
       lng: number
     ): string | null => {
+      const distDeg = (hub: CityHub) => {
+        const dLat = hub.lat - lat;
+        const dLng = Math.min(
+          Math.abs(hub.lng - lng),
+          360 - Math.abs(hub.lng - lng)
+        );
+        return Math.hypot(dLat, dLng);
+      };
+
+      // 1) Inside a country polygon: pick nearest city within that country
       for (const poly of countryPolys) {
-        if (!COUNTRY_BY_ISO_NUMERIC.has(poly.isoNumeric)) continue;
+        const cities = CITIES_BY_ISO_NUMERIC.get(poly.isoNumeric);
+        if (!cities || cities.length === 0) continue;
         const [minLng, minLat, maxLng, maxLat] = poly.bbox;
         if (lng < minLng || lng > maxLng || lat < minLat || lat > maxLat) {
           continue;
         }
         for (const p of poly.rings) {
           if (p.length > 0 && pointInRing(lng, lat, p[0])) {
-            return COUNTRY_BY_ISO_NUMERIC.get(poly.isoNumeric)!.code;
+            let best = cities[0];
+            let bestD = distDeg(best);
+            for (let k = 1; k < cities.length; k++) {
+              const d = distDeg(cities[k]);
+              if (d < bestD) {
+                bestD = d;
+                best = cities[k];
+              }
+            }
+            return best.code;
           }
         }
       }
+
+      // 2) Fallback nearest city within 7° (small island gateways like SIN, GUM, HKG)
       let bestCode: string | null = null;
-      let bestDist = 8.0;
-      for (const hub of COUNTRY_HUBS) {
-        const dLat = hub.lat - lat;
-        const dLng = Math.min(
-          Math.abs(hub.lng - lng),
-          360 - Math.abs(hub.lng - lng)
-        );
-        const d = Math.hypot(dLat, dLng);
+      let bestDist = 7.0;
+      for (const hub of CITY_HUBS) {
+        const d = distDeg(hub);
         if (d < bestDist) {
           bestDist = d;
           bestCode = hub.code;
@@ -2136,7 +2164,7 @@ export function NetworkGlobeCanvas({
       if (propsRef.current.layers.pillars) {
         const hits = raycaster.intersectObject(pillarMesh, false);
         if (hits.length > 0 && hits[0].instanceId !== undefined) {
-          const hub = COUNTRY_HUBS[hits[0].instanceId];
+          const hub = CITY_HUBS[hits[0].instanceId];
           if (hub) {
             renderer.domElement.style.cursor = "pointer";
             if (propsRef.current.hoveredCountryCode !== hub.code) {
@@ -2190,7 +2218,7 @@ export function NetworkGlobeCanvas({
       if (propsRef.current.layers.pillars) {
         const pillarHits = raycaster.intersectObject(pillarMesh, false);
         if (pillarHits.length > 0 && pillarHits[0].instanceId !== undefined) {
-          const hub = COUNTRY_HUBS[pillarHits[0].instanceId];
+          const hub = CITY_HUBS[pillarHits[0].instanceId];
           if (hub) {
             propsRef.current.onSelectCountry(hub.code);
             return;
@@ -2215,7 +2243,7 @@ export function NetworkGlobeCanvas({
       const earthHits = raycaster.intersectObject(earthMesh, false);
       if (earthHits.length > 0) {
         const { lat, lng } = vector3ToLatLng(earthHits[0].point);
-        const found = resolveCountryFromLatLng(lat, lng);
+        const found = resolveCityFromLatLng(lat, lng);
         if (found) {
           propsRef.current.onSelectCountry(found);
           return;
@@ -2390,8 +2418,8 @@ export function NetworkGlobeCanvas({
         const curH = renderer.domElement.clientHeight;
         tmpCamDir.copy(camera.position).normalize();
 
-        const ranked = [...COUNTRY_HUBS]
-          .map((h) => ({ hub: h, st: snap.countryStats.get(h.code) }))
+        const ranked = [...CITY_HUBS]
+          .map((h) => ({ hub: h, st: snap.cityStats.get(h.code) }))
           .sort((a, b) => (b.st?.totalTbps ?? 0) - (a.st?.totalTbps ?? 0));
 
         const peerSet = new Set<string>();
@@ -2421,17 +2449,18 @@ export function NetworkGlobeCanvas({
             isSelected ||
             isHovered ||
             isPeer ||
-            r < (curW < 640 ? 7 : 13) ||
-            hub.code === "KR";
+            r < (curW < 640 ? 6 : 15) ||
+            hub.code === "SEL" ||
+            hub.code === "PUS";
           if (!showCandidate) continue;
 
           const n =
-            hubNormals[COUNTRY_HUBS.findIndex((x) => x.code === hub.code)];
+            hubNormals[CITY_HUBS.findIndex((x) => x.code === hub.code)];
           if (n.dot(tmpCamDir) < 0.22) continue;
 
           const tipHeight =
-            0.036 + Math.sqrt(Math.max(0, st.totalTbps) / 540) * 0.27;
-          tmpProj.copy(n).multiplyScalar(GLOBE_RADIUS + tipHeight + 0.032);
+            0.03 + Math.sqrt(Math.max(0, st.totalTbps) / 480) * 0.25;
+          tmpProj.copy(n).multiplyScalar(GLOBE_RADIUS + tipHeight + 0.03);
           tmpProj.project(camera);
 
           const x = (tmpProj.x * 0.5 + 0.5) * curW;
@@ -2443,7 +2472,7 @@ export function NetworkGlobeCanvas({
           }
 
           if (!isSelected && !isHovered) {
-            const minGapX = curW < 640 ? 98 : 76;
+            const minGapX = curW < 640 ? 96 : 78;
             const overlaps = occupied.some(
               (o) => Math.abs(o.x - x) < minGapX && Math.abs(o.y - y) < 28
             );
@@ -2454,7 +2483,7 @@ export function NetworkGlobeCanvas({
           nextLabels.push({
             code: hub.code,
             flag: hub.flag,
-            name: curLang === "ko" ? hub.nameKo : hub.nameEn,
+            name: curLang === "ko" ? hub.cityKo : hub.cityEn,
             tbpsText: `${st.totalTbps.toFixed(st.totalTbps >= 100 ? 0 : 1)}T`,
             x,
             y,
@@ -2531,6 +2560,7 @@ export function NetworkGlobeCanvas({
     snapshot,
     scenario,
     layers,
+    scopeFilter,
     minBandwidthTbps,
     selectedCountryCode,
     selectedCorridorId,
@@ -2560,15 +2590,19 @@ export function NetworkGlobeCanvas({
       transform: `translate3d(${hoverTip.x + 14}px, ${Math.max(76, hoverTip.y - 12)}px, 0)`,
     };
     if (hoverTip.type === "country") {
-      const hub = COUNTRY_BY_CODE.get(hoverTip.id);
-      const st = hub ? snapshot.countryStats.get(hub.code) : null;
+      const hub = CITY_BY_CODE.get(hoverTip.id);
+      const st = hub ? snapshot.cityStats.get(hub.code) : null;
       if (hub && st) {
         const sm = STATUS_META[st.status];
         tooltipNode = (
           <div className="globe-hover-tooltip" style={style}>
             <div className="tt-head">
               <span>
-                {hub.flag} {lang === "ko" ? hub.nameKo : hub.nameEn}
+                {hub.flag} {lang === "ko" ? hub.cityKo : hub.cityEn}
+                <span className="tt-sub">
+                  {" "}
+                  · {lang === "ko" ? hub.countryKo : hub.countryEn}
+                </span>
               </span>
               <span
                 className="tt-badge"
@@ -2588,21 +2622,28 @@ export function NetworkGlobeCanvas({
     } else if (hoverTip.type === "corridor") {
       const cor = snapshot.corridorById.get(hoverTip.id);
       if (cor) {
-        const a = COUNTRY_BY_CODE.get(cor.from);
-        const b = COUNTRY_BY_CODE.get(cor.to);
+        const a = CITY_BY_CODE.get(cor.from);
+        const b = CITY_BY_CODE.get(cor.to);
         if (a && b) {
           const sm = STATUS_META[cor.status];
           tooltipNode = (
             <div className="globe-hover-tooltip" style={style}>
               <div className="tt-head">
                 <span>
-                  {a.flag} {a.code} ↔ {b.flag} {b.code}
+                  {a.flag} {lang === "ko" ? a.cityKo : a.code} ↔ {b.flag}{" "}
+                  {lang === "ko" ? b.cityKo : b.code}
                 </span>
                 <span
                   className="tt-badge"
                   style={{ color: sm.color, backgroundColor: sm.bg }}
                 >
-                  {lang === "ko" ? sm.labelKo : sm.labelEn}
+                  {cor.scope === "domestic"
+                    ? lang === "ko"
+                      ? "국내"
+                      : "DOM"
+                    : lang === "ko"
+                      ? sm.labelKo
+                      : sm.labelEn}
                 </span>
               </div>
               <div className="tt-grid mono">
