@@ -3,11 +3,21 @@
 import React, { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
+import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import * as topojson from "topojson-client";
 import type { GeometryCollection, Topology } from "topojson-specification";
 import countriesAtlas from "world-atlas/countries-50m.json";
-import { COUNTRY_BY_CODE, COUNTRY_BY_ISO_NUMERIC, COUNTRY_HUBS } from "@/lib/network/countries";
+import {
+  COUNTRY_BY_CODE,
+  COUNTRY_BY_ISO_NUMERIC,
+  COUNTRY_HUBS,
+} from "@/lib/network/countries";
 import { CORRIDOR_DEFINITIONS } from "@/lib/network/corridors";
+import { STATUS_META } from "@/lib/network/i18n";
+import { formatTbps } from "@/lib/network/simulation";
 import type {
   CountryHub,
   GlobalNetworkSnapshot,
@@ -41,9 +51,11 @@ export interface NetworkGlobeCanvasProps {
 }
 
 const GLOBE_RADIUS = 1.0;
-const ARC_SEGMENTS = 40; // 41 rings
+const ARC_SEGMENTS = 64; // 65 rings for silky-smooth parabolic curves
 const ARC_RADIAL_SIDES = 6;
-const MAX_PACKETS = 5200;
+const COMET_TAIL_COUNT = 3; // Head + 2 trailing spark particles
+const MAX_PACKETS = 7200; // 2400 directional comets * 3 points
+const MAX_COMETS = MAX_PACKETS / COMET_TAIL_COUNT;
 const UP_VEC = new THREE.Vector3(0, 1, 0);
 
 /**
@@ -66,9 +78,13 @@ export function latLngToVector3(
   );
 }
 
-export function vector3ToLatLng(point: THREE.Vector3): { lat: number; lng: number } {
+export function vector3ToLatLng(point: THREE.Vector3): {
+  lat: number;
+  lng: number;
+} {
   const n = point.clone().normalize();
-  const lat = 90 - (Math.acos(THREE.MathUtils.clamp(n.y, -1, 1)) * 180) / Math.PI;
+  const lat =
+    90 - (Math.acos(THREE.MathUtils.clamp(n.y, -1, 1)) * 180) / Math.PI;
   let phi = Math.atan2(n.z, -n.x);
   if (phi < 0) phi += Math.PI * 2;
   const lng = (phi * 180) / Math.PI - 180;
@@ -83,7 +99,6 @@ export function getMidpointCoords(
   const vb = latLngToVector3(b.lat, b.lng, 1);
   const sum = va.clone().add(vb);
   if (sum.lengthSq() < 1e-5) {
-    // Antipodal fallback
     const perp = new THREE.Vector3(0, 1, 0).cross(va);
     if (perp.lengthSq() < 1e-5) perp.set(1, 0, 0);
     return vector3ToLatLng(perp.normalize());
@@ -91,9 +106,6 @@ export function getMidpointCoords(
   return vector3ToLatLng(sum.normalize());
 }
 
-/**
- * Computes approximate subsolar unit vector from simulated UTC hour.
- */
 function getSubsolarVectorFromUtcHour(utcHours: number): THREE.Vector3 {
   const now = new Date();
   const startOfYear = Date.UTC(now.getUTCFullYear(), 0, 1);
@@ -105,23 +117,22 @@ function getSubsolarVectorFromUtcHour(utcHours: number): THREE.Vector3 {
 }
 
 function getHeatmapColor(totalTbps: number, isNight: boolean): string {
-  const norm = Math.min(1, Math.pow(totalTbps / 380, 0.58));
-  // Teal -> Cyan -> Amber/Coral
+  const norm = Math.min(1, Math.pow(totalTbps / 420, 0.6));
   let r: number;
   let g: number;
   let b: number;
-  if (norm < 0.5) {
-    const t = norm * 2;
-    r = Math.round(10 + t * 24);
-    g = Math.round(92 + t * 119);
-    b = Math.round(138 + t * 100);
+  if (norm < 0.52) {
+    const t = norm / 0.52;
+    r = Math.round(12 + t * 18);
+    g = Math.round(68 + t * 102);
+    b = Math.round(108 + t * 92);
   } else {
-    const t = (norm - 0.5) * 2;
-    r = Math.round(34 + t * 211);
-    g = Math.round(211 - t * 53);
-    b = Math.round(238 - t * 227);
+    const t = (norm - 0.52) / 0.48;
+    r = Math.round(30 + t * 188);
+    g = Math.round(170 - t * 38);
+    b = Math.round(200 - t * 165);
   }
-  const alpha = isNight ? 0.25 + norm * 0.42 : 0.28 + norm * 0.46;
+  const alpha = isNight ? 0.22 + norm * 0.34 : 0.24 + norm * 0.38;
   return `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(2)})`;
 }
 
@@ -151,6 +162,13 @@ interface ProjectedLabel {
   rank: number;
 }
 
+interface HoverTooltipState {
+  type: "country" | "corridor";
+  id: string;
+  x: number;
+  y: number;
+}
+
 interface PrecomputedArc {
   id: string;
   from: string;
@@ -160,14 +178,14 @@ interface PrecomputedArc {
   binormals: THREE.Vector3[];
   mesh: THREE.Mesh;
   geometry: THREE.BufferGeometry;
-  material: THREE.MeshBasicMaterial;
+  material: THREE.ShaderMaterial;
   vertexCount: number;
   angularDist: number;
 }
 
-interface PacketSlot {
+interface CometSlot {
   corridorIndex: number;
-  direction: 1 | -1; // 1 = forward, -1 = reverse
+  direction: 1 | -1;
   progress: number;
   speed: number;
   size: number;
@@ -175,7 +193,6 @@ interface PacketSlot {
   active: boolean;
 }
 
-// Ray-casting point-in-polygon for Earth surface picking
 function pointInRing(lng: number, lat: number, ring: number[][]): boolean {
   let inside = false;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
@@ -183,7 +200,6 @@ function pointInRing(lng: number, lat: number, ring: number[][]): boolean {
     const yi = ring[i][1];
     const xj = ring[j][0];
     const yj = ring[j][1];
-    // Skip antimeridian wrap edges
     if (Math.abs(xi - xj) > 180) continue;
     const intersect =
       yi > lat !== yj > lat &&
@@ -195,8 +211,8 @@ function pointInRing(lng: number, lat: number, ring: number[][]): boolean {
 
 interface CountryPolyRecord {
   isoNumeric: string;
-  rings: number[][][][]; // polygons -> rings -> [lng, lat]
-  bbox: [number, number, number, number]; // minLng, minLat, maxLng, maxLat
+  rings: number[][][][];
+  bbox: [number, number, number, number];
   borderPositions: Float32Array;
 }
 
@@ -250,7 +266,10 @@ function buildCountryGeography() {
   borderGeom.setAttribute(
     "position",
     new THREE.BufferAttribute(
-      convertMultiLineToPositions(interiorBorders.coordinates, GLOBE_RADIUS + 0.0015),
+      convertMultiLineToPositions(
+        interiorBorders.coordinates,
+        GLOBE_RADIUS + 0.0015
+      ),
       3
     )
   );
@@ -287,8 +306,12 @@ function buildCountryGeography() {
             if (i > 0) {
               const [prevLng, prevLat] = ring[i - 1];
               if (Math.abs(lng - prevLng) <= 180) {
-                const p1 = latLngToVector3(prevLat, prevLng, GLOBE_RADIUS + 0.0033);
-                const p2 = latLngToVector3(lat, lng, GLOBE_RADIUS + 0.0033);
+                const p1 = latLngToVector3(
+                  prevLat,
+                  prevLng,
+                  GLOBE_RADIUS + 0.0034
+                );
+                const p2 = latLngToVector3(lat, lng, GLOBE_RADIUS + 0.0034);
                 borderVerts.push(p1.x, p1.y, p1.z, p2.x, p2.y, p2.z);
               }
             }
@@ -307,7 +330,9 @@ function buildCountryGeography() {
       if (COUNTRY_BY_ISO_NUMERIC.has(isoNumeric)) {
         const existing = countryBorderMap.get(isoNumeric);
         if (existing) {
-          const merged = new Float32Array(existing.length + borderPositions.length);
+          const merged = new Float32Array(
+            existing.length + borderPositions.length
+          );
           merged.set(existing, 0);
           merged.set(borderPositions, existing.length);
           countryBorderMap.set(isoNumeric, merged);
@@ -325,6 +350,88 @@ function buildCountryGeography() {
     countryPolys,
     countryBorderMap,
   };
+}
+
+/**
+ * Generates a subtle procedural stippled topographic dot pattern for land tactile depth.
+ */
+function createLandMicroPattern(
+  ctx: CanvasRenderingContext2D,
+  scale: number
+): CanvasPattern | null {
+  const tile = document.createElement("canvas");
+  const size = Math.max(8, Math.round(14 * scale));
+  tile.width = size;
+  tile.height = size;
+  const tctx = tile.getContext("2d");
+  if (!tctx) return null;
+  tctx.fillStyle = "rgba(186, 230, 253, 0.055)";
+  tctx.beginPath();
+  tctx.arc(size * 0.25, size * 0.25, Math.max(0.7, 0.7 * scale), 0, Math.PI * 2);
+  tctx.arc(size * 0.75, size * 0.75, Math.max(0.6, 0.55 * scale), 0, Math.PI * 2);
+  tctx.fill();
+  return ctx.createPattern(tile, "repeat");
+}
+
+/**
+ * Generates a seamless soft procedural cloud wisp texture for subtle atmospheric parallax.
+ */
+function createCloudTexture(): THREE.CanvasTexture {
+  const w = 1024;
+  const h = 512;
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d")!;
+  ctx.clearRect(0, 0, w, h);
+
+  // Deterministic pseudo-random wisps concentrated along trade-wind and mid-latitude bands
+  let seed = 13379;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  for (let i = 0; i < 240; i++) {
+    const x = rand() * w;
+    // Favor equatorial ITCZ + mid-latitude storm tracks
+    const band = rand();
+    let yNorm: number;
+    if (band < 0.35) yNorm = 0.48 + (rand() - 0.5) * 0.14;
+    else if (band < 0.68) yNorm = 0.28 + (rand() - 0.5) * 0.18;
+    else yNorm = 0.72 + (rand() - 0.5) * 0.18;
+
+    const y = yNorm * h;
+    const rx = 28 + rand() * 88;
+    const ry = 8 + rand() * 24;
+    const alpha = 0.04 + rand() * 0.075;
+
+    const drawBlob = (cx: number) => {
+      ctx.save();
+      ctx.translate(cx, y);
+      ctx.scale(1, ry / rx);
+      const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
+      grad.addColorStop(0, `rgba(198, 232, 255, ${alpha.toFixed(3)})`);
+      grad.addColorStop(0.55, `rgba(148, 206, 245, ${(alpha * 0.45).toFixed(3)})`);
+      grad.addColorStop(1, "rgba(148, 206, 245, 0)");
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(0, 0, rx, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    };
+
+    drawBlob(x);
+    if (x < rx) drawBlob(x + w);
+    if (x > w - rx) drawBlob(x - w);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 function buildEarthTexturePainter(
@@ -350,38 +457,73 @@ function buildEarthTexturePainter(
   nctx.lineJoin = "round";
   nctx.lineCap = "round";
 
+  const oceanMaskCanvas = document.createElement("canvas");
+  oceanMaskCanvas.width = 1024;
+  oceanMaskCanvas.height = 512;
+  const mctx = oceanMaskCanvas.getContext("2d")!;
+  const mScaleX = 1024 / width;
+  const mScaleY = 512 / height;
+
   const px = (lng: number) => ((lng + 180) / 360) * width;
   const py = (lat: number) => ((90 - lat) / 180) * height;
 
-  const traceRing = (ctx: CanvasRenderingContext2D, ring: number[][]) => {
+  const landPatternDay = createLandMicroPattern(dctx, scale);
+
+  const traceRing = (
+    ctx: CanvasRenderingContext2D,
+    ring: number[][],
+    sx = 1,
+    sy = 1
+  ) => {
     if (ring.length === 0) return;
-    ctx.moveTo(px(ring[0][0]), py(ring[0][1]));
+    ctx.moveTo(px(ring[0][0]) * sx, py(ring[0][1]) * sy);
     for (let i = 1; i < ring.length; i++) {
       const prevLng = ring[i - 1][0];
       const currLng = ring[i][0];
-      const x = px(currLng);
-      const y = py(ring[i][1]);
+      const x = px(currLng) * sx;
+      const y = py(ring[i][1]) * sy;
       if (Math.abs(currLng - prevLng) > 180) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     }
   };
 
-  // Pre-build Path2D city glow points for deterministic crisp painting
+  // Build static ocean mask once (white = ocean specular, black = land matte)
+  mctx.fillStyle = "#ffffff";
+  mctx.fillRect(0, 0, 1024, 512);
+  if (featureCollection.type === "FeatureCollection") {
+    mctx.fillStyle = "#000000";
+    for (const feature of featureCollection.features) {
+      const geom = feature.geometry;
+      if (!geom) continue;
+      mctx.beginPath();
+      if (geom.type === "Polygon") {
+        for (const ring of geom.coordinates) traceRing(mctx, ring, mScaleX, mScaleY);
+      } else if (geom.type === "MultiPolygon") {
+        for (const poly of geom.coordinates) {
+          for (const ring of poly) traceRing(mctx, ring, mScaleX, mScaleY);
+        }
+      }
+      mctx.fill();
+    }
+  }
+
   const paintBase = (
     tbpsByIso: Map<string, number> | null,
     selectedIso: string | null
   ) => {
-    // DAY ocean
+    // DAY deep bathymetric ocean
     const oceanDay = dctx.createLinearGradient(0, 0, 0, height);
-    oceanDay.addColorStop(0, "#0b223d");
-    oceanDay.addColorStop(0.5, "#07182c");
-    oceanDay.addColorStop(1, "#0b223d");
+    oceanDay.addColorStop(0, "#0b2442");
+    oceanDay.addColorStop(0.28, "#081c35");
+    oceanDay.addColorStop(0.5, "#061529");
+    oceanDay.addColorStop(0.72, "#081c35");
+    oceanDay.addColorStop(1, "#0b2442");
     dctx.fillStyle = oceanDay;
     dctx.fillRect(0, 0, width, height);
 
-    // Subtle graticule
-    dctx.strokeStyle = "rgba(125, 195, 240, 0.08)";
-    dctx.lineWidth = 0.85 * scale;
+    // Subtle latitude/longitude graticule
+    dctx.strokeStyle = "rgba(125, 195, 240, 0.065)";
+    dctx.lineWidth = 0.8 * scale;
     for (let lng = -150; lng <= 180; lng += 30) {
       const x = px(lng);
       dctx.beginPath();
@@ -396,8 +538,7 @@ function buildEarthTexturePainter(
       dctx.lineTo(width, y);
       dctx.stroke();
     }
-    // Equator
-    dctx.strokeStyle = "rgba(56, 189, 248, 0.16)";
+    dctx.strokeStyle = "rgba(56, 189, 248, 0.14)";
     dctx.beginPath();
     dctx.moveTo(0, height / 2);
     dctx.lineTo(width, height / 2);
@@ -405,14 +546,14 @@ function buildEarthTexturePainter(
 
     // NIGHT ocean
     const oceanNight = nctx.createLinearGradient(0, 0, 0, height);
-    oceanNight.addColorStop(0, "#05101f");
-    oceanNight.addColorStop(0.5, "#030a16");
-    oceanNight.addColorStop(1, "#05101f");
+    oceanNight.addColorStop(0, "#040d1b");
+    oceanNight.addColorStop(0.5, "#020812");
+    oceanNight.addColorStop(1, "#040d1b");
     nctx.fillStyle = oceanNight;
     nctx.fillRect(0, 0, width, height);
 
-    nctx.strokeStyle = "rgba(96, 165, 220, 0.045)";
-    nctx.lineWidth = 0.85 * scale;
+    nctx.strokeStyle = "rgba(56, 148, 210, 0.04)";
+    nctx.lineWidth = 0.75 * scale;
     for (let lng = -150; lng <= 180; lng += 30) {
       const x = px(lng);
       nctx.beginPath();
@@ -428,11 +569,11 @@ function buildEarthTexturePainter(
       nctx.stroke();
     }
 
-    // Draw country landmasses
+    // Continental shelf glow + textured landmasses
     if (featureCollection.type === "FeatureCollection") {
       dctx.save();
-      dctx.shadowColor = "rgba(14, 165, 233, 0.25)";
-      dctx.shadowBlur = 5 * scale;
+      dctx.shadowColor = "rgba(14, 165, 233, 0.34)";
+      dctx.shadowBlur = 11 * scale;
 
       for (const feature of featureCollection.features) {
         const geom = feature.geometry;
@@ -450,23 +591,38 @@ function buildEarthTexturePainter(
           }
         };
 
-        // Day land
+        // Day land base with slight vertical tone warmth toward equator
         traceGeom(dctx);
-        dctx.fillStyle = "#19304b";
+        dctx.fillStyle = "#162d47";
         dctx.fill();
 
+        if (landPatternDay) {
+          dctx.save();
+          dctx.shadowBlur = 0;
+          dctx.fillStyle = landPatternDay;
+          dctx.fill();
+          dctx.restore();
+        }
+
         if (tbpsByIso && tbpsByIso.has(isoId)) {
+          dctx.save();
+          dctx.shadowBlur = 0;
           dctx.fillStyle = getHeatmapColor(tbpsByIso.get(isoId)!, false);
           dctx.fill();
+          dctx.restore();
         }
+
         if (selectedIso && isoId === selectedIso) {
-          dctx.fillStyle = "rgba(56, 189, 248, 0.34)";
+          dctx.save();
+          dctx.shadowBlur = 0;
+          dctx.fillStyle = "rgba(56, 189, 248, 0.30)";
           dctx.fill();
+          dctx.restore();
         }
 
         // Night land
         traceGeom(nctx);
-        nctx.fillStyle = "#0b1727";
+        nctx.fillStyle = "#091525";
         nctx.fill();
 
         if (tbpsByIso && tbpsByIso.has(isoId)) {
@@ -474,40 +630,61 @@ function buildEarthTexturePainter(
           nctx.fill();
         }
         if (selectedIso && isoId === selectedIso) {
-          nctx.fillStyle = "rgba(34, 211, 238, 0.26)";
+          nctx.fillStyle = "rgba(34, 211, 238, 0.24)";
           nctx.fill();
         }
       }
       dctx.restore();
     }
 
-    // Night-side city light blooms around the 42 major hubs + deterministic micro dots
+    // Subtle warm terrestrial fiber threads between close regional hubs on night map
     nctx.save();
+    nctx.strokeStyle = "rgba(251, 191, 36, 0.14)";
+    nctx.lineWidth = 0.9 * scale;
+    for (let i = 0; i < COUNTRY_HUBS.length; i++) {
+      for (let j = i + 1; j < COUNTRY_HUBS.length; j++) {
+        const a = COUNTRY_HUBS[i];
+        const b = COUNTRY_HUBS[j];
+        const dLng = Math.abs(a.lng - b.lng);
+        const dLat = Math.abs(a.lat - b.lat);
+        if (dLng > 28 || dLat > 20) continue;
+        if (Math.hypot(dLng, dLat) < 18) {
+          nctx.beginPath();
+          nctx.moveTo(px(a.lng), py(a.lat));
+          nctx.lineTo(px(b.lng), py(b.lat));
+          nctx.stroke();
+        }
+      }
+    }
+
+    // Night-side city light blooms around the 42 major hubs
     for (let i = 0; i < COUNTRY_HUBS.length; i++) {
       const hub = COUNTRY_HUBS[i];
       const cx = px(hub.lng);
       const cy = py(hub.lat);
-      const rad = (10 + Math.sqrt(hub.peakCapacityTbps / 680) * 18) * scale;
+      const rad = (12 + Math.sqrt(hub.peakCapacityTbps / 680) * 20) * scale;
       const g = nctx.createRadialGradient(cx, cy, 0, cx, cy, rad);
-      g.addColorStop(0, "rgba(255, 226, 148, 0.85)");
-      g.addColorStop(0.28, "rgba(251, 191, 36, 0.32)");
-      g.addColorStop(1, "rgba(251, 191, 36, 0)");
+      g.addColorStop(0, "rgba(255, 240, 185, 0.95)");
+      g.addColorStop(0.24, "rgba(251, 191, 36, 0.42)");
+      g.addColorStop(0.55, "rgba(217, 119, 6, 0.14)");
+      g.addColorStop(1, "rgba(217, 119, 6, 0)");
       nctx.fillStyle = g;
       nctx.beginPath();
       nctx.arc(cx, cy, rad, 0, Math.PI * 2);
       nctx.fill();
 
-      // Secondary urban cluster speckles
-      const count = 8 + Math.round(hub.submarineLandings * 0.25);
+      const count = 12 + Math.round(hub.submarineLandings * 0.35);
       for (let k = 0; k < count; k++) {
-        const angle = (i * 1.7 + k * 2.39996) % (Math.PI * 2);
-        const dist = ((k + 1) / count) * rad * 0.92;
+        const angle = (i * 1.9 + k * 2.39996) % (Math.PI * 2);
+        const dist = Math.pow((k + 1) / count, 0.78) * rad * 1.05;
         const sx = cx + Math.cos(angle) * dist;
         const sy = cy + Math.sin(angle) * dist * 0.72;
         nctx.fillStyle =
-          k % 3 === 0 ? "rgba(186, 230, 253, 0.65)" : "rgba(253, 224, 71, 0.62)";
+          k % 4 === 0
+            ? "rgba(186, 230, 253, 0.75)"
+            : "rgba(253, 224, 71, 0.72)";
         nctx.beginPath();
-        nctx.arc(sx, sy, (0.9 + (k % 2) * 0.45) * scale, 0, Math.PI * 2);
+        nctx.arc(sx, sy, (0.85 + (k % 2) * 0.5) * scale, 0, Math.PI * 2);
         nctx.fill();
       }
     }
@@ -526,10 +703,17 @@ function buildEarthTexturePainter(
   nightMap.anisotropy = Math.min(8, maxAnisotropy);
   nightMap.needsUpdate = true;
 
+  const oceanMask = new THREE.CanvasTexture(oceanMaskCanvas);
+  oceanMask.needsUpdate = true;
+
   return {
     dayMap,
     nightMap,
-    repaint: (tbpsByIso: Map<string, number> | null, selectedIso: string | null) => {
+    oceanMask,
+    repaint: (
+      tbpsByIso: Map<string, number> | null,
+      selectedIso: string | null
+    ) => {
       paintBase(tbpsByIso, selectedIso);
       dayMap.needsUpdate = true;
       nightMap.needsUpdate = true;
@@ -537,27 +721,17 @@ function buildEarthTexturePainter(
     dispose: () => {
       dayMap.dispose();
       nightMap.dispose();
+      oceanMask.dispose();
     },
   };
 }
 
-function buildArcGeometryAndFrames(
-  fromHub: CountryHub,
-  toHub: CountryHub
-): {
-  points: THREE.Vector3[];
-  normals: THREE.Vector3[];
-  binormals: THREE.Vector3[];
-  geometry: THREE.BufferGeometry;
-  vertexCount: number;
-  angularDist: number;
-} {
+function buildArcGeometryAndFrames(fromHub: CountryHub, toHub: CountryHub) {
   const va = latLngToVector3(fromHub.lat, fromHub.lng, 1).normalize();
   const vb = latLngToVector3(toHub.lat, toHub.lng, 1).normalize();
   const dot = THREE.MathUtils.clamp(va.dot(vb), -1, 1);
   const angularDist = Math.acos(dot);
 
-  // Safe rotation axis (handles antipodal pairs without NaN)
   const axis = new THREE.Vector3().crossVectors(va, vb);
   if (axis.lengthSq() < 1e-6) {
     axis.crossVectors(va, UP_VEC);
@@ -565,7 +739,7 @@ function buildArcGeometryAndFrames(
   }
   axis.normalize();
 
-  const peakAlt = 0.042 + Math.pow(angularDist / Math.PI, 0.82) * 0.34;
+  const peakAlt = 0.044 + Math.pow(angularDist / Math.PI, 0.82) * 0.34;
   const points: THREE.Vector3[] = [];
   const tangents: THREE.Vector3[] = [];
   const normals: THREE.Vector3[] = [];
@@ -590,7 +764,9 @@ function buildArcGeometryAndFrames(
     const binormal = new THREE.Vector3().crossVectors(tangent, radial);
     if (binormal.lengthSq() < 1e-6) binormal.set(1, 0, 0);
     binormal.normalize();
-    const normal = new THREE.Vector3().crossVectors(binormal, tangent).normalize();
+    const normal = new THREE.Vector3()
+      .crossVectors(binormal, tangent)
+      .normalize();
     normals.push(normal);
     binormals.push(binormal);
   }
@@ -599,7 +775,16 @@ function buildArcGeometryAndFrames(
   const vertexCount = ringCount * ARC_RADIAL_SIDES;
   const positions = new Float32Array(vertexCount * 3);
   const colors = new Float32Array(vertexCount * 3);
+  const normArr = new Float32Array(vertexCount * 3);
+  const tArr = new Float32Array(vertexCount);
   const indices: number[] = [];
+
+  for (let i = 0; i <= ARC_SEGMENTS; i++) {
+    const t = i / ARC_SEGMENTS;
+    for (let j = 0; j < ARC_RADIAL_SIDES; j++) {
+      tArr[i * ARC_RADIAL_SIDES + j] = t;
+    }
+  }
 
   for (let i = 0; i < ARC_SEGMENTS; i++) {
     for (let j = 0; j < ARC_RADIAL_SIDES; j++) {
@@ -614,7 +799,9 @@ function buildArcGeometryAndFrames(
 
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-  geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  geometry.setAttribute("aColor", new THREE.BufferAttribute(colors, 3));
+  geometry.setAttribute("aNormal", new THREE.BufferAttribute(normArr, 3));
+  geometry.setAttribute("aT", new THREE.BufferAttribute(tArr, 1));
   geometry.setIndex(indices);
 
   return { points, normals, binormals, geometry, vertexCount, angularDist };
@@ -624,44 +811,42 @@ function updateArcTubeVertices(
   arc: PrecomputedArc,
   baseRadius: number,
   colorA: THREE.Color,
-  colorB: THREE.Color,
-  severed: boolean
+  colorB: THREE.Color
 ) {
   const posAttr = arc.geometry.getAttribute("position") as THREE.BufferAttribute;
-  const colAttr = arc.geometry.getAttribute("color") as THREE.BufferAttribute;
+  const colAttr = arc.geometry.getAttribute("aColor") as THREE.BufferAttribute;
+  const nrmAttr = arc.geometry.getAttribute("aNormal") as THREE.BufferAttribute;
   const pos = posAttr.array as Float32Array;
   const col = colAttr.array as Float32Array;
+  const nrm = nrmAttr.array as Float32Array;
 
   const tmpColor = new THREE.Color();
 
   for (let i = 0; i <= ARC_SEGMENTS; i++) {
     const t = i / ARC_SEGMENTS;
-    const taper = 0.42 + 0.58 * Math.sin(Math.PI * t);
+    const taper = 0.36 + 0.64 * Math.sin(Math.PI * t);
     const radius = baseRadius * taper;
     const center = arc.points[i];
     const normal = arc.normals[i];
     const binormal = arc.binormals[i];
 
-    if (severed) {
-      // Crimson dashed appearance
-      const isGap = Math.floor(i / 2) % 2 === 1;
-      if (isGap) {
-        tmpColor.setHex(0x3b0a14);
-      } else {
-        tmpColor.setHex(0xf43f5e);
-      }
-    } else {
-      tmpColor.lerpColors(colorA, colorB, t);
-    }
+    tmpColor.lerpColors(colorA, colorB, t);
 
     for (let j = 0; j < ARC_RADIAL_SIDES; j++) {
       const theta = (j / ARC_RADIAL_SIDES) * Math.PI * 2;
-      const cosT = Math.cos(theta) * radius;
-      const sinT = Math.sin(theta) * radius;
+      const cosA = Math.cos(theta);
+      const sinA = Math.sin(theta);
+      const nx = normal.x * cosA + binormal.x * sinA;
+      const ny = normal.y * cosA + binormal.y * sinA;
+      const nz = normal.z * cosA + binormal.z * sinA;
       const idx = (i * ARC_RADIAL_SIDES + j) * 3;
-      pos[idx] = center.x + normal.x * cosT + binormal.x * sinT;
-      pos[idx + 1] = center.y + normal.y * cosT + binormal.y * sinT;
-      pos[idx + 2] = center.z + normal.z * cosT + binormal.z * sinT;
+      pos[idx] = center.x + nx * radius;
+      pos[idx + 1] = center.y + ny * radius;
+      pos[idx + 2] = center.z + nz * radius;
+
+      nrm[idx] = nx;
+      nrm[idx + 1] = ny;
+      nrm[idx + 2] = nz;
 
       col[idx] = tmpColor.r;
       col[idx + 1] = tmpColor.g;
@@ -671,6 +856,7 @@ function updateArcTubeVertices(
 
   posAttr.needsUpdate = true;
   colAttr.needsUpdate = true;
+  nrmAttr.needsUpdate = true;
   arc.geometry.computeBoundingSphere();
 }
 
@@ -710,9 +896,9 @@ export function NetworkGlobeCanvas({
 }: NetworkGlobeCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [labels, setLabels] = useState<ProjectedLabel[]>([]);
+  const [hoverTip, setHoverTip] = useState<HoverTooltipState | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
 
-  // Refs for latest props inside Three.js animation loop without recreating scene
   const propsRef = useRef({
     snapshot,
     scenario,
@@ -768,7 +954,7 @@ export function NetworkGlobeCanvas({
     try {
       renderer = new THREE.WebGLRenderer({
         antialias: true,
-        alpha: true,
+        alpha: false,
         powerPreference: "high-performance",
       });
     } catch {
@@ -783,15 +969,33 @@ export function NetworkGlobeCanvas({
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(width, height);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.06;
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x030812);
 
     const camera = new THREE.PerspectiveCamera(42, width / height, 0.05, 50);
-    // Start facing East Asia / Pacific / Korea slightly elevated (pulled back on portrait mobile)
     const initialDist = width / height < 0.78 ? 4.05 : 2.75;
-    const initialPos = latLngToVector3(24, 118, initialDist);
-    camera.position.copy(initialPos);
+    camera.position.copy(latLngToVector3(24, 118, initialDist));
+
+    // HDR Post-processing pipeline (selective UnrealBloomPass)
+    const rt = new THREE.WebGLRenderTarget(width, height, {
+      type: THREE.HalfFloatType,
+    });
+    const composer = new EffectComposer(renderer, rt);
+    const renderPass = new RenderPass(scene, camera);
+    composer.addPass(renderPass);
+    const bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(width, height),
+      0.28, // refined selective strength (avoids white hub blowout)
+      0.32, // tight optical radius
+      0.78 // high threshold so only bright comet cores & beacons emit glow
+    );
+    composer.addPass(bloomPass);
+    const outputPass = new OutputPass();
+    composer.addPass(outputPass);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
@@ -802,7 +1006,7 @@ export function NetworkGlobeCanvas({
     controls.rotateSpeed = 0.62;
     controls.zoomSpeed = 0.85;
     controls.autoRotate = propsRef.current.layers.autoRotate;
-    controls.autoRotateSpeed = 0.28;
+    controls.autoRotateSpeed = 0.25;
 
     let isUserInteracting = false;
     const onControlStart = () => {
@@ -815,38 +1019,82 @@ export function NetworkGlobeCanvas({
     controls.addEventListener("start", onControlStart);
     controls.addEventListener("end", onControlEnd);
 
-    // 1. Subtle deep-space starfield
-    const starCount = 1200;
+    // 1. Twinkling multi-size deep-space starfield (custom radial glow shader)
+    const starCount = 1600;
     const starPositions = new Float32Array(starCount * 3);
     const starColors = new Float32Array(starCount * 3);
+    const starSizes = new Float32Array(starCount);
+    const starPhases = new Float32Array(starCount);
     for (let i = 0; i < starCount; i++) {
-      const u = ((i * 73.17) % 1000) / 1000;
-      const v = ((i * 31.91) % 1000) / 1000;
+      const u = ((i * 73.17 + 17) % 1000) / 1000;
+      const v = ((i * 31.91 + 43) % 1000) / 1000;
       const theta = u * Math.PI * 2;
       const phi = Math.acos(2 * v - 1);
-      const r = 10 + (i % 7) * 1.6;
+      const r = 10 + (i % 9) * 1.45;
       starPositions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
       starPositions[i * 3 + 1] = r * Math.cos(phi);
       starPositions[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
-      const brightness = 0.45 + (i % 10) * 0.055;
-      starColors[i * 3] = brightness * 0.82;
-      starColors[i * 3 + 1] = brightness * 0.92;
-      starColors[i * 3 + 2] = brightness;
+
+      const tint = i % 5;
+      if (tint === 0) {
+        starColors[i * 3] = 0.68;
+        starColors[i * 3 + 1] = 0.86;
+        starColors[i * 3 + 2] = 1.0;
+      } else if (tint === 1) {
+        starColors[i * 3] = 1.0;
+        starColors[i * 3 + 1] = 0.92;
+        starColors[i * 3 + 2] = 0.78;
+      } else {
+        starColors[i * 3] = 0.84;
+        starColors[i * 3 + 1] = 0.91;
+        starColors[i * 3 + 2] = 1.0;
+      }
+      starSizes[i] = 1.4 + ((i * 19) % 10) * 0.24;
+      starPhases[i] = ((i * 23.7) % 100) * 0.0628;
     }
     const starGeom = new THREE.BufferGeometry();
     starGeom.setAttribute("position", new THREE.BufferAttribute(starPositions, 3));
-    starGeom.setAttribute("color", new THREE.BufferAttribute(starColors, 3));
-    const starMat = new THREE.PointsMaterial({
-      size: 0.055,
-      vertexColors: true,
+    starGeom.setAttribute("aColor", new THREE.BufferAttribute(starColors, 3));
+    starGeom.setAttribute("aSize", new THREE.BufferAttribute(starSizes, 1));
+    starGeom.setAttribute("aPhase", new THREE.BufferAttribute(starPhases, 1));
+    const starMat = new THREE.ShaderMaterial({
       transparent: true,
-      opacity: 0.72,
       depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uTime: { value: 0 },
+      },
+      vertexShader: /* glsl */ `
+        attribute vec3 aColor;
+        attribute float aSize;
+        attribute float aPhase;
+        uniform float uTime;
+        varying vec3 vColor;
+        varying float vAlpha;
+        void main() {
+          vColor = aColor;
+          vAlpha = 0.38 + 0.42 * (0.5 + 0.5 * sin(uTime * 1.15 + aPhase));
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = clamp(aSize * (28.0 / -mvPos.z), 1.0, 5.0);
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        varying vec3 vColor;
+        varying float vAlpha;
+        void main() {
+          vec2 c = gl_PointCoord - vec2(0.5);
+          float d = length(c);
+          if (d > 0.5) discard;
+          float glow = pow(1.0 - d * 2.0, 2.2);
+          gl_FragColor = vec4(vColor, glow * vAlpha);
+        }
+      `,
     });
     const stars = new THREE.Points(starGeom, starMat);
     scene.add(stars);
 
-    // 2. Country topology, 4K/2K textures & Day/Night shader
+    // 2. Country topology, 4K/2K textures, Ocean Specular Glint & Day/Night shader
     const {
       featureCollection,
       coastlineGeom,
@@ -866,7 +1114,10 @@ export function NetworkGlobeCanvas({
       uniforms: {
         uDayMap: { value: earthPainter.dayMap },
         uNightMap: { value: earthPainter.nightMap },
-        uSunDir: { value: getSubsolarVectorFromUtcHour(propsRef.current.snapshot.utcHours) },
+        uOceanMask: { value: earthPainter.oceanMask },
+        uSunDir: {
+          value: getSubsolarVectorFromUtcHour(propsRef.current.snapshot.utcHours),
+        },
         uShowDayNight: { value: propsRef.current.layers.dayNight ? 1.0 : 0.0 },
       },
       vertexShader: /* glsl */ `
@@ -884,6 +1135,7 @@ export function NetworkGlobeCanvas({
       fragmentShader: /* glsl */ `
         uniform sampler2D uDayMap;
         uniform sampler2D uNightMap;
+        uniform sampler2D uOceanMask;
         uniform vec3 uSunDir;
         uniform float uShowDayNight;
         varying vec2 vUv;
@@ -892,21 +1144,31 @@ export function NetworkGlobeCanvas({
         void main() {
           vec3 N = normalize(vWorldNormal);
           vec3 V = normalize(cameraPosition - vWorldPos);
+          vec3 L = normalize(uSunDir);
+
           vec3 dayCol = texture2D(uDayMap, vUv).rgb;
           vec3 nightCol = texture2D(uNightMap, vUv).rgb;
+          float isOcean = texture2D(uOceanMask, vUv).r;
 
-          float ndl = dot(N, normalize(uSunDir));
-          float dayBlend = smoothstep(-0.22, 0.28, ndl);
-          float effectiveBlend = mix(0.86, dayBlend, uShowDayNight);
+          float ndl = dot(N, L);
+          float dayBlend = smoothstep(-0.24, 0.28, ndl);
+          float effectiveBlend = mix(0.84, dayBlend, uShowDayNight);
 
           vec3 baseColor = mix(nightCol, dayCol, effectiveBlend);
 
-          // Subtle twilight band & oceanic Fresnel rim sheen
-          float twilight = exp(-pow(ndl * 4.5, 2.0)) * uShowDayNight;
-          baseColor += vec3(0.06, 0.14, 0.22) * twilight * 0.45;
+          // Solar ocean specular glint (strictly masked to oceans)
+          vec3 H = normalize(L + V);
+          float spec = pow(max(0.0, dot(N, H)), 42.0) * isOcean * smoothstep(-0.08, 0.25, ndl);
+          baseColor += vec3(0.18, 0.48, 0.72) * spec * 0.42 * mix(0.45, 1.0, uShowDayNight);
 
-          float fresnel = pow(1.0 - max(0.0, dot(N, V)), 3.6);
-          baseColor += vec3(0.09, 0.45, 0.72) * fresnel * 0.48;
+          // Warm-to-cyan solar terminator twilight rim
+          float twilight = exp(-pow(ndl * 5.2, 2.0)) * uShowDayNight;
+          baseColor += vec3(0.09, 0.22, 0.34) * twilight * 0.46;
+
+          // Subtle inner Rayleigh atmospheric horizon Fresnel
+          float fresnel = pow(1.0 - max(0.0, dot(N, V)), 3.2);
+          float sunLimbBoost = 0.72 + 0.55 * max(0.0, ndl) * uShowDayNight;
+          baseColor += vec3(0.07, 0.46, 0.78) * fresnel * 0.52 * sunLimbBoost;
 
           gl_FragColor = vec4(baseColor, 1.0);
         }
@@ -915,29 +1177,83 @@ export function NetworkGlobeCanvas({
     const earthMesh = new THREE.Mesh(earthGeom, earthMat);
     scene.add(earthMesh);
 
-    // Atmosphere glow (outer shell, BackSide additive cyan-blue)
-    const atmosGeom = new THREE.SphereGeometry(GLOBE_RADIUS * 1.08, 64, 48);
+    // Subtle drifting procedural cloud shell
+    const cloudTex = createCloudTexture();
+    const cloudGeom = new THREE.SphereGeometry(GLOBE_RADIUS + 0.0065, 64, 48);
+    const cloudMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      uniforms: {
+        uCloudMap: { value: cloudTex },
+        uSunDir: {
+          value: getSubsolarVectorFromUtcHour(propsRef.current.snapshot.utcHours),
+        },
+        uShowDayNight: { value: propsRef.current.layers.dayNight ? 1.0 : 0.0 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        varying vec3 vWorldNormal;
+        void main() {
+          vUv = uv;
+          vWorldNormal = normalize(mat3(modelMatrix) * normal);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D uCloudMap;
+        uniform vec3 uSunDir;
+        uniform float uShowDayNight;
+        varying vec2 vUv;
+        varying vec3 vWorldNormal;
+        void main() {
+          vec4 c = texture2D(uCloudMap, vUv);
+          float ndl = dot(normalize(vWorldNormal), normalize(uSunDir));
+          float light = mix(0.75, smoothstep(-0.35, 0.35, ndl) * 0.85 + 0.15, uShowDayNight);
+          gl_FragColor = vec4(c.rgb * light, c.a * light * 0.88);
+        }
+      `,
+    });
+    const cloudMesh = new THREE.Mesh(cloudGeom, cloudMat);
+    scene.add(cloudMesh);
+
+    // Outer volumetric Rayleigh scattering atmosphere halo (BackSide)
+    const atmosGeom = new THREE.SphereGeometry(GLOBE_RADIUS * 1.11, 64, 48);
     const atmosMat = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
       side: THREE.BackSide,
       blending: THREE.AdditiveBlending,
+      uniforms: {
+        uSunDir: {
+          value: getSubsolarVectorFromUtcHour(propsRef.current.snapshot.utcHours),
+        },
+        uShowDayNight: { value: propsRef.current.layers.dayNight ? 1.0 : 0.0 },
+      },
       vertexShader: /* glsl */ `
         varying vec3 vNormal;
+        varying vec3 vWorldNormal;
         varying vec3 vViewDir;
         void main() {
-          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          vec4 worldPos = modelMatrix * vec4(position, 1.0);
+          vWorldNormal = normalize(mat3(modelMatrix) * normal);
+          vec4 mvPos = viewMatrix * worldPos;
           vNormal = normalize(normalMatrix * normal);
           vViewDir = normalize(-mvPos.xyz);
           gl_Position = projectionMatrix * mvPos;
         }
       `,
       fragmentShader: /* glsl */ `
+        uniform vec3 uSunDir;
+        uniform float uShowDayNight;
         varying vec3 vNormal;
+        varying vec3 vWorldNormal;
         varying vec3 vViewDir;
         void main() {
-          float rim = pow(clamp(0.64 - dot(vNormal, -vViewDir), 0.0, 1.0), 3.4);
-          gl_FragColor = vec4(0.11, 0.56, 0.90, rim * 0.58);
+          float rim = pow(clamp(0.62 - dot(vNormal, -vViewDir), 0.0, 1.0), 3.6);
+          float sunFacing = max(0.0, dot(normalize(vWorldNormal), normalize(uSunDir)));
+          float boost = mix(0.85, 0.58 + sunFacing * 0.65, uShowDayNight);
+          vec3 col = mix(vec3(0.05, 0.34, 0.70), vec3(0.16, 0.68, 0.96), sunFacing * 0.5 + 0.5);
+          gl_FragColor = vec4(col, rim * 0.62 * boost);
         }
       `,
     });
@@ -948,7 +1264,7 @@ export function NetworkGlobeCanvas({
     const coastMat = new THREE.LineBasicMaterial({
       color: 0x38bdf8,
       transparent: true,
-      opacity: 0.32,
+      opacity: 0.36,
       depthWrite: false,
     });
     const coastLines = new THREE.LineSegments(coastlineGeom, coastMat);
@@ -957,7 +1273,7 @@ export function NetworkGlobeCanvas({
     const borderMat = new THREE.LineBasicMaterial({
       color: 0x64748b,
       transparent: true,
-      opacity: 0.25,
+      opacity: 0.24,
       depthWrite: false,
     });
     const borderLines = new THREE.LineSegments(borderGeom, borderMat);
@@ -966,7 +1282,7 @@ export function NetworkGlobeCanvas({
     // Selected/Hovered Country 3D Border Highlight
     const highlightBorderGeom = new THREE.BufferGeometry();
     const highlightBorderMat = new THREE.LineBasicMaterial({
-      color: 0x22d3ee,
+      color: 0x38bdf8,
       transparent: true,
       opacity: 0.95,
       depthWrite: false,
@@ -978,7 +1294,7 @@ export function NetworkGlobeCanvas({
     highlightBorderLines.visible = false;
     scene.add(highlightBorderLines);
 
-    // 3. Submarine Cable Mesh Group (loaded async from /data/submarine-cables.json)
+    // 3. Submarine Cable Mesh Group (735 real cables)
     const cablesGroup = new THREE.Group();
     scene.add(cablesGroup);
     const cableRegionMaterials = new Map<string, THREE.LineBasicMaterial>();
@@ -999,8 +1315,8 @@ export function NetworkGlobeCanvas({
               const [lng1, lat1] = seg[i - 1];
               const [lng2, lat2] = seg[i];
               if (Math.abs(lng2 - lng1) > 180) continue;
-              const p1 = latLngToVector3(lat1, lng1, GLOBE_RADIUS + 0.002);
-              const p2 = latLngToVector3(lat2, lng2, GLOBE_RADIUS + 0.002);
+              const p1 = latLngToVector3(lat1, lng1, GLOBE_RADIUS + 0.0021);
+              const p2 = latLngToVector3(lat2, lng2, GLOBE_RADIUS + 0.0021);
               arr.push(p1.x, p1.y, p1.z, p2.x, p2.y, p2.z);
             }
           }
@@ -1013,10 +1329,14 @@ export function NetworkGlobeCanvas({
           );
           cableGeomsToDispose.push(geom);
           const mat = new THREE.LineBasicMaterial({
-            color: region === "red_sea" || region === "transpacific" ? 0x0ea5e9 : 0x0284c7,
+            color:
+              region === "red_sea" || region === "transpacific"
+                ? 0x0ea5e9
+                : 0x0369a1,
             transparent: true,
             opacity: 0.34,
             depthWrite: false,
+            blending: THREE.AdditiveBlending,
           });
           cableRegionMaterials.set(region, mat);
           cablesGroup.add(new THREE.LineSegments(geom, mat));
@@ -1026,12 +1346,64 @@ export function NetworkGlobeCanvas({
         // Submarine cable layer gracefully remains empty if unavailable
       });
 
-    // 4. 3D Country Traffic Volume Pillars (InstancedMesh) + Hub Rings
-    const pillarBaseGeom = new THREE.CylinderGeometry(0.0075, 0.0115, 1.0, 6);
-    pillarBaseGeom.translate(0, 0.5, 0); // Base at origin so scale.y extrudes radially outward
-    const pillarMat = new THREE.MeshBasicMaterial({
+    // 4. Holographic Energy-Beacon Country Pillars + Crown Nodes + Expanding Sonar Rings
+    const pillarColorsArr = new Float32Array(COUNTRY_HUBS.length * 3);
+    const pillarIntensityArr = new Float32Array(COUNTRY_HUBS.length);
+    const pillarColorAttr = new THREE.InstancedBufferAttribute(pillarColorsArr, 3);
+    const pillarIntensityAttr = new THREE.InstancedBufferAttribute(
+      pillarIntensityArr,
+      1
+    );
+
+    const pillarBaseGeom = new THREE.CylinderGeometry(0.0062, 0.0108, 1.0, 8, 1, false);
+    pillarBaseGeom.translate(0, 0.5, 0);
+    pillarBaseGeom.setAttribute("aInstanceColor", pillarColorAttr);
+    pillarBaseGeom.setAttribute("aIntensity", pillarIntensityAttr);
+
+    const pillarMat = new THREE.ShaderMaterial({
       transparent: true,
-      opacity: 0.92,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uTime: { value: 0 },
+      },
+      vertexShader: /* glsl */ `
+        attribute vec3 aInstanceColor;
+        attribute float aIntensity;
+        varying vec3 vColor;
+        varying float vLocalY;
+        varying vec3 vNormal;
+        varying vec3 vViewDir;
+        varying float vIntensity;
+        void main() {
+          vColor = aInstanceColor;
+          vLocalY = position.y;
+          vIntensity = aIntensity;
+          vec4 worldPos = modelMatrix * instanceMatrix * vec4(position, 1.0);
+          mat3 instNormalMat = mat3(modelMatrix) * mat3(instanceMatrix);
+          vec3 wNorm = normalize(instNormalMat * normal);
+          vNormal = wNorm;
+          vViewDir = normalize(cameraPosition - worldPos.xyz);
+          gl_Position = projectionMatrix * viewMatrix * worldPos;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uTime;
+        varying vec3 vColor;
+        varying float vLocalY;
+        varying vec3 vNormal;
+        varying vec3 vViewDir;
+        varying float vIntensity;
+        void main() {
+          float rim = pow(1.0 - abs(dot(normalize(vNormal), normalize(vViewDir))), 1.4);
+          float baseGlow = mix(0.28, 1.18, pow(vLocalY, 1.15));
+          float scan = 0.85 + 0.15 * sin(vLocalY * 32.0 - uTime * 3.2);
+          float tierLine = smoothstep(0.86, 0.98, fract(vLocalY * 6.0));
+          float alpha = clamp((0.38 + rim * 0.48 + tierLine * 0.25) * baseGlow * vIntensity, 0.0, 0.95);
+          vec3 col = mix(vColor * 0.85, vec3(1.0), pow(vLocalY, 3.0) * 0.55 + tierLine * 0.18);
+          gl_FragColor = vec4(col * scan * (0.9 + 0.55 * vIntensity), alpha);
+        }
+      `,
     });
     const pillarMesh = new THREE.InstancedMesh(
       pillarBaseGeom,
@@ -1041,12 +1413,100 @@ export function NetworkGlobeCanvas({
     pillarMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     scene.add(pillarMesh);
 
-    const ringGeom = new THREE.RingGeometry(0.012, 0.0185, 24);
-    const ringMat = new THREE.MeshBasicMaterial({
+    // Beacon Crown Orbs perched precisely at pillar tips (bloom catchers!)
+    const crownColorArr = new Float32Array(COUNTRY_HUBS.length * 3);
+    const crownColorAttr = new THREE.InstancedBufferAttribute(crownColorArr, 3);
+    const crownGeom = new THREE.SphereGeometry(0.0085, 12, 10);
+    crownGeom.setAttribute("aInstanceColor", crownColorAttr);
+    const crownMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      vertexShader: /* glsl */ `
+        attribute vec3 aInstanceColor;
+        varying vec3 vColor;
+        varying vec3 vNormal;
+        varying vec3 vViewDir;
+        void main() {
+          vColor = aInstanceColor;
+          vec4 worldPos = modelMatrix * instanceMatrix * vec4(position, 1.0);
+          vNormal = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
+          vViewDir = normalize(cameraPosition - worldPos.xyz);
+          gl_Position = projectionMatrix * viewMatrix * worldPos;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        varying vec3 vColor;
+        varying vec3 vNormal;
+        varying vec3 vViewDir;
+        void main() {
+          float core = pow(max(0.0, dot(normalize(vNormal), normalize(vViewDir))), 1.2);
+          vec3 col = mix(vColor, vec3(1.0), core * 0.38);
+          gl_FragColor = vec4(col * 1.08, 0.32 + core * 0.58);
+        }
+      `,
+    });
+    const crownMesh = new THREE.InstancedMesh(
+      crownGeom,
+      crownMat,
+      COUNTRY_HUBS.length
+    );
+    crownMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    scene.add(crownMesh);
+
+    // Animated Expanding Sonar Rings at Hub Bases
+    const ringColorArr = new Float32Array(COUNTRY_HUBS.length * 3);
+    const ringPhaseArr = new Float32Array(COUNTRY_HUBS.length);
+    for (let i = 0; i < COUNTRY_HUBS.length; i++) {
+      ringPhaseArr[i] = (i * 0.27) % 1;
+    }
+    const ringColorAttr = new THREE.InstancedBufferAttribute(ringColorArr, 3);
+    const ringPhaseAttr = new THREE.InstancedBufferAttribute(ringPhaseArr, 1);
+
+    const ringGeom = new THREE.PlaneGeometry(0.088, 0.088);
+    ringGeom.setAttribute("aInstanceColor", ringColorAttr);
+    ringGeom.setAttribute("aPhase", ringPhaseAttr);
+    const ringMat = new THREE.ShaderMaterial({
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.58,
       depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uTime: { value: 0 },
+      },
+      vertexShader: /* glsl */ `
+        attribute vec3 aInstanceColor;
+        attribute float aPhase;
+        varying vec2 vUv;
+        varying vec3 vColor;
+        varying float vPhase;
+        void main() {
+          vUv = uv;
+          vColor = aInstanceColor;
+          vPhase = aPhase;
+          vec4 worldPos = modelMatrix * instanceMatrix * vec4(position, 1.0);
+          gl_Position = projectionMatrix * viewMatrix * worldPos;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uTime;
+        varying vec2 vUv;
+        varying vec3 vColor;
+        varying float vPhase;
+        void main() {
+          float d = length(vUv - vec2(0.5)) * 2.0; // 0 center .. 1 edge
+          if (d > 1.0) discard;
+          // Static crisp anchor ring
+          float anchor = smoothstep(0.07, 0.0, abs(d - 0.24)) * 0.55;
+          // Expanding sonar ripple
+          float r1 = fract(uTime * 0.42 + vPhase);
+          float w1 = smoothstep(0.08, 0.0, abs(d - r1)) * (1.0 - r1) * 0.85;
+          float r2 = fract(uTime * 0.42 + vPhase + 0.5);
+          float w2 = smoothstep(0.06, 0.0, abs(d - r2)) * (1.0 - r2) * 0.45;
+          float alpha = clamp(anchor + w1 + w2, 0.0, 0.9);
+          gl_FragColor = vec4(vColor * 1.2, alpha);
+        }
+      `,
     });
     const hubRings = new THREE.InstancedMesh(
       ringGeom,
@@ -1056,7 +1516,6 @@ export function NetworkGlobeCanvas({
     hubRings.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     scene.add(hubRings);
 
-    // Precompute hub transforms & positions
     const hubNormals = COUNTRY_HUBS.map((h) =>
       latLngToVector3(h.lat, h.lng, 1).normalize()
     );
@@ -1070,12 +1529,60 @@ export function NetworkGlobeCanvas({
       latLngToVector3(h.lat, h.lng, GLOBE_RADIUS + 0.002)
     );
 
-    // 5. Dynamic 3D Volumetric Traffic Arc Tubes (pre-allocated)
+    // 5. Luminous Fiber-Optic 3D Arc Tubes (Custom GLSL Fresnel + Traveling Waves)
     const arcsGroup = new THREE.Group();
     scene.add(arcsGroup);
     const arcs: PrecomputedArc[] = [];
     const arcMeshes: THREE.Mesh[] = [];
     const arcIndexById = new Map<string, number>();
+
+    const arcVertexShader = /* glsl */ `
+      attribute vec3 aColor;
+      attribute vec3 aNormal;
+      attribute float aT;
+      varying vec3 vColor;
+      varying float vT;
+      varying vec3 vWorldNormal;
+      varying vec3 vViewDir;
+      void main() {
+        vColor = aColor;
+        vT = aT;
+        vec4 worldPos = modelMatrix * vec4(position, 1.0);
+        vWorldNormal = normalize(mat3(modelMatrix) * aNormal);
+        vViewDir = normalize(cameraPosition - worldPos.xyz);
+        gl_Position = projectionMatrix * viewMatrix * worldPos;
+      }
+    `;
+
+    const arcFragmentShader = /* glsl */ `
+      uniform float uTime;
+      uniform float uOpacity;
+      uniform float uSevered;
+      uniform float uPulseSpeed;
+      uniform float uPhase;
+      varying vec3 vColor;
+      varying float vT;
+      varying vec3 vWorldNormal;
+      varying vec3 vViewDir;
+      void main() {
+        if (uSevered > 0.5) {
+          float dash = step(0.42, fract(vT * 14.0 - uTime * 1.4));
+          float pulse = 0.55 + 0.45 * sin(uTime * 6.0);
+          if (dash < 0.5) discard;
+          gl_FragColor = vec4(vec3(1.0, 0.24, 0.36) * (1.1 + 0.5 * pulse), uOpacity * (0.65 + 0.35 * pulse));
+          return;
+        }
+        float viewAlign = abs(dot(normalize(vWorldNormal), normalize(vViewDir)));
+        // Crisp saturated optical filament core without hub blowout
+        float core = pow(viewAlign, 1.5);
+        float wFwd = pow(max(0.0, sin((vT * 5.0 - uTime * uPulseSpeed + uPhase) * 3.14159)), 10.0);
+        float wRev = pow(max(0.0, sin((vT * 5.0 + uTime * uPulseSpeed * 0.85 + uPhase) * 3.14159)), 10.0);
+        float energy = 0.52 + 0.34 * core + 0.42 * (wFwd + wRev);
+        vec3 col = mix(vColor, vec3(1.0), core * 0.14 + (wFwd + wRev) * 0.22);
+        float endFade = smoothstep(0.0, 0.06, vT) * smoothstep(1.0, 0.94, vT);
+        gl_FragColor = vec4(col * energy, uOpacity * (0.28 + 0.72 * core) * (0.35 + 0.65 * endFade));
+      }
+    `;
 
     for (let i = 0; i < CORRIDOR_DEFINITIONS.length; i++) {
       const def = CORRIDOR_DEFINITIONS[i];
@@ -1084,12 +1591,19 @@ export function NetworkGlobeCanvas({
       if (!hubA || !hubB) continue;
 
       const built = buildArcGeometryAndFrames(hubA, hubB);
-      const mat = new THREE.MeshBasicMaterial({
-        vertexColors: true,
+      const mat = new THREE.ShaderMaterial({
+        vertexShader: arcVertexShader,
+        fragmentShader: arcFragmentShader,
         transparent: true,
-        opacity: 0.72,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
+        uniforms: {
+          uTime: { value: 0 },
+          uOpacity: { value: 0.68 },
+          uSevered: { value: 0 },
+          uPulseSpeed: { value: 0.45 },
+          uPhase: { value: (i * 0.37) % 10 },
+        },
       });
       const mesh = new THREE.Mesh(built.geometry, mat);
       mesh.userData.corridorId = def.id;
@@ -1112,17 +1626,26 @@ export function NetworkGlobeCanvas({
       });
     }
 
-    // 6. Bidirectional GPU Photon Packet Streams (THREE.Points)
+    // 6. Directional Optical Comet Packet Streams (Head + 2 Trailing Sparks per comet)
     const packetPositions = new Float32Array(MAX_PACKETS * 3);
     const packetColors = new Float32Array(MAX_PACKETS * 3);
     const packetSizes = new Float32Array(MAX_PACKETS);
     const packetAlphas = new Float32Array(MAX_PACKETS);
 
     const packetGeom = new THREE.BufferGeometry();
-    packetGeom.setAttribute("position", new THREE.BufferAttribute(packetPositions, 3));
-    packetGeom.setAttribute("aColor", new THREE.BufferAttribute(packetColors, 3));
+    packetGeom.setAttribute(
+      "position",
+      new THREE.BufferAttribute(packetPositions, 3)
+    );
+    packetGeom.setAttribute(
+      "aColor",
+      new THREE.BufferAttribute(packetColors, 3)
+    );
     packetGeom.setAttribute("aSize", new THREE.BufferAttribute(packetSizes, 1));
-    packetGeom.setAttribute("aAlpha", new THREE.BufferAttribute(packetAlphas, 1));
+    packetGeom.setAttribute(
+      "aAlpha",
+      new THREE.BufferAttribute(packetAlphas, 1)
+    );
 
     const packetMat = new THREE.ShaderMaterial({
       transparent: true,
@@ -1138,7 +1661,7 @@ export function NetworkGlobeCanvas({
           vColor = aColor;
           vAlpha = aAlpha;
           vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-          gl_PointSize = clamp(aSize * (180.0 / -mvPos.z), 1.5, 22.0);
+          gl_PointSize = clamp(aSize * (200.0 / -mvPos.z), 1.5, 24.0);
           gl_Position = projectionMatrix * mvPos;
         }
       `,
@@ -1150,10 +1673,10 @@ export function NetworkGlobeCanvas({
           vec2 c = gl_PointCoord - vec2(0.5);
           float d = length(c);
           if (d > 0.5) discard;
-          float glow = pow(1.0 - d * 2.0, 2.0);
-          float core = smoothstep(0.28, 0.0, d);
-          vec3 col = mix(vColor, vec3(1.0), core * 0.65);
-          gl_FragColor = vec4(col, (glow * 0.85 + core * 0.35) * vAlpha);
+          float glow = pow(1.0 - d * 2.0, 2.2);
+          float core = smoothstep(0.24, 0.0, d);
+          vec3 col = mix(vColor, vec3(1.0), core * 0.38);
+          gl_FragColor = vec4(col * 1.12, (glow * 0.85 + core * 0.42) * vAlpha);
         }
       `,
     });
@@ -1161,7 +1684,7 @@ export function NetworkGlobeCanvas({
     const packetPoints = new THREE.Points(packetGeom, packetMat);
     scene.add(packetPoints);
 
-    const packetSlots: PacketSlot[] = Array.from({ length: MAX_PACKETS }, () => ({
+    const cometSlots: CometSlot[] = Array.from({ length: MAX_COMETS }, () => ({
       corridorIndex: 0,
       direction: 1,
       progress: Math.random(),
@@ -1171,7 +1694,6 @@ export function NetworkGlobeCanvas({
       active: false,
     }));
 
-    // Reusable temporary objects to eliminate GC churn
     const dummyObj = new THREE.Object3D();
     const tmpColorA = new THREE.Color();
     const tmpColorB = new THREE.Color();
@@ -1179,7 +1701,6 @@ export function NetworkGlobeCanvas({
     const tmpProj = new THREE.Vector3();
     const tmpCamDir = new THREE.Vector3();
 
-    // Synchronize Three.js scene with latest React props
     const syncData = () => {
       const {
         snapshot: snap,
@@ -1190,11 +1711,19 @@ export function NetworkGlobeCanvas({
         hoveredCountryCode: hovCountry,
       } = propsRef.current;
 
-      controls.autoRotate = curLayers.autoRotate && !selCorridor && !isUserInteracting;
-      earthMat.uniforms.uShowDayNight.value = curLayers.dayNight ? 1.0 : 0.0;
-      earthMat.uniforms.uSunDir.value.copy(getSubsolarVectorFromUtcHour(snap.utcHours));
+      controls.autoRotate =
+        curLayers.autoRotate && !selCorridor && !isUserInteracting;
+      const sunVec = getSubsolarVectorFromUtcHour(snap.utcHours);
+      const showDN = curLayers.dayNight ? 1.0 : 0.0;
+      earthMat.uniforms.uShowDayNight.value = showDN;
+      earthMat.uniforms.uSunDir.value.copy(sunVec);
+      cloudMat.uniforms.uShowDayNight.value = showDN;
+      cloudMat.uniforms.uSunDir.value.copy(sunVec);
+      atmosMat.uniforms.uShowDayNight.value = showDN;
+      atmosMat.uniforms.uSunDir.value.copy(sunVec);
 
       pillarMesh.visible = curLayers.pillars;
+      crownMesh.visible = curLayers.pillars;
       hubRings.visible = curLayers.pillars;
       cablesGroup.visible = curLayers.cables;
       arcsGroup.visible = curLayers.arcs;
@@ -1212,9 +1741,15 @@ export function NetworkGlobeCanvas({
             const st = snap.countryStats.get(hub.code);
             if (st) isoMap.set(hub.isoNumeric.padStart(3, "0"), st.totalTbps);
           }
-          earthPainter.repaint(isoMap, selHub ? selHub.isoNumeric.padStart(3, "0") : null);
+          earthPainter.repaint(
+            isoMap,
+            selHub ? selHub.isoNumeric.padStart(3, "0") : null
+          );
         } else {
-          earthPainter.repaint(null, selHub ? selHub.isoNumeric.padStart(3, "0") : null);
+          earthPainter.repaint(
+            null,
+            selHub ? selHub.isoNumeric.padStart(3, "0") : null
+          );
         }
       }
 
@@ -1224,8 +1759,13 @@ export function NetworkGlobeCanvas({
       if (borderHub) {
         const bPos = countryBorderMap.get(borderHub.isoNumeric.padStart(3, "0"));
         if (bPos && bPos.length > 0) {
-          highlightBorderGeom.setAttribute("position", new THREE.BufferAttribute(bPos, 3));
-          highlightBorderMat.color.setHex(borderCode === selCountry ? 0xfbbf24 : 0x22d3ee);
+          highlightBorderGeom.setAttribute(
+            "position",
+            new THREE.BufferAttribute(bPos, 3)
+          );
+          highlightBorderMat.color.setHex(
+            borderCode === selCountry ? 0xfbbf24 : 0x38bdf8
+          );
           highlightBorderLines.visible = true;
         } else {
           highlightBorderLines.visible = false;
@@ -1234,7 +1774,7 @@ export function NetworkGlobeCanvas({
         highlightBorderLines.visible = false;
       }
 
-      // Update Pillars & Hub Base Rings
+      // Active peers
       const activePeers = new Set<string>();
       if (selCorridor) {
         const sc = snap.corridorById.get(selCorridor);
@@ -1250,17 +1790,24 @@ export function NetworkGlobeCanvas({
         }
       }
 
+      // Update Holographic Pillars, Crown Orbs & Sonar Rings
       for (let i = 0; i < COUNTRY_HUBS.length; i++) {
         const hub = COUNTRY_HUBS[i];
         const st = snap.countryStats.get(hub.code);
         const total = st?.totalTbps ?? 0;
-        const heightScale = 0.022 + Math.sqrt(Math.max(0, total) / 560) * 0.29;
+        const heightScale = 0.028 + Math.sqrt(Math.max(0, total) / 540) * 0.27;
         const isFocus =
           hub.code === selCountry ||
           hub.code === hovCountry ||
           activePeers.has(hub.code);
-        const dimmed = (selCountry !== null || selCorridor !== null) && !isFocus;
-        const thickness = hub.code === selCountry || hub.code === hovCountry ? 1.55 : dimmed ? 0.72 : 1.05;
+        const dimmed =
+          (selCountry !== null || selCorridor !== null) && !isFocus;
+        const thickness =
+          hub.code === selCountry || hub.code === hovCountry
+            ? 1.5
+            : dimmed
+              ? 0.65
+              : 1.0;
 
         dummyObj.position.copy(hubBasePositions[i]);
         dummyObj.quaternion.copy(hubBaseQuats[i]);
@@ -1268,39 +1815,78 @@ export function NetworkGlobeCanvas({
         dummyObj.updateMatrix();
         pillarMesh.setMatrixAt(i, dummyObj.matrix);
 
+        // Crown orb perched at tip
+        const tipRadius = GLOBE_RADIUS + 0.002 + heightScale;
+        dummyObj.position.copy(hubNormals[i]).multiplyScalar(tipRadius);
+        dummyObj.quaternion.identity();
+        const crownScale =
+          hub.code === selCountry || hub.code === hovCountry
+            ? 1.55
+            : dimmed
+              ? 0.45
+              : 0.92 + Math.min(0.45, total / 800);
+        dummyObj.scale.setScalar(crownScale);
+        dummyObj.updateMatrix();
+        crownMesh.setMatrixAt(i, dummyObj.matrix);
+
         if (hub.code === selCountry) {
-          tmpColorA.setHex(0xfbbf24);
+          tmpColorA.setHex(0xffc940);
+          pillarIntensityArr[i] = 1.25;
         } else if (hub.code === hovCountry) {
-          tmpColorA.setHex(0x67e8f9);
+          tmpColorA.setHex(0x67f0ff);
+          pillarIntensityArr[i] = 1.15;
         } else if (dimmed) {
-          tmpColorA.setHex(0x1e3a5f);
+          tmpColorA.setHex(0x1b3a5f);
+          pillarIntensityArr[i] = 0.22;
         } else if (st?.status === "congested" || st?.status === "severed") {
           tmpColorA.setHex(0xf43f5e);
+          pillarIntensityArr[i] = 1.08;
         } else if (st?.status === "rerouted") {
           tmpColorA.setHex(0xf59e0b);
+          pillarIntensityArr[i] = 1.02;
         } else if (total >= 180) {
           tmpColorA.setHex(0x38bdf8);
+          pillarIntensityArr[i] = 0.94;
         } else {
           tmpColorA.setHex(0x06b6d4);
+          pillarIntensityArr[i] = 0.85;
         }
-        pillarMesh.setColorAt(i, tmpColorA);
 
-        // Ring base
+        pillarColorsArr[i * 3] = tmpColorA.r;
+        pillarColorsArr[i * 3 + 1] = tmpColorA.g;
+        pillarColorsArr[i * 3 + 2] = tmpColorA.b;
+
+        crownColorArr[i * 3] = tmpColorA.r;
+        crownColorArr[i * 3 + 1] = tmpColorA.g;
+        crownColorArr[i * 3 + 2] = tmpColorA.b;
+
+        // Sonar base ring
         dummyObj.position.copy(hubBasePositions[i]);
         dummyObj.quaternion.copy(hubRingQuats[i]);
-        const ringScale = isFocus ? 1.35 + Math.sqrt(total / 600) * 0.9 : 0.95;
+        const ringScale = isFocus
+          ? 1.38 + Math.sqrt(total / 600) * 0.85
+          : dimmed
+            ? 0.52
+            : 0.96 + Math.sqrt(total / 750) * 0.35;
         dummyObj.scale.set(ringScale, ringScale, 1);
         dummyObj.updateMatrix();
         hubRings.setMatrixAt(i, dummyObj.matrix);
-        hubRings.setColorAt(i, tmpColorA);
-      }
-      pillarMesh.instanceMatrix.needsUpdate = true;
-      if (pillarMesh.instanceColor) pillarMesh.instanceColor.needsUpdate = true;
-      hubRings.instanceMatrix.needsUpdate = true;
-      if (hubRings.instanceColor) hubRings.instanceColor.needsUpdate = true;
 
-      // Update Arc Tubes and allocate Photon Packet Lanes
-      let packetCursor = 0;
+        ringColorArr[i * 3] = tmpColorA.r;
+        ringColorArr[i * 3 + 1] = tmpColorA.g;
+        ringColorArr[i * 3 + 2] = tmpColorA.b;
+      }
+
+      pillarMesh.instanceMatrix.needsUpdate = true;
+      pillarColorAttr.needsUpdate = true;
+      pillarIntensityAttr.needsUpdate = true;
+      crownMesh.instanceMatrix.needsUpdate = true;
+      crownColorAttr.needsUpdate = true;
+      hubRings.instanceMatrix.needsUpdate = true;
+      ringColorAttr.needsUpdate = true;
+
+      // Update Fiber-Optic Arc Tubes & allocate Directional Comet Lanes
+      let cometCursor = 0;
 
       for (let i = 0; i < snap.corridors.length; i++) {
         const cor = snap.corridors[i];
@@ -1310,7 +1896,8 @@ export function NetworkGlobeCanvas({
 
         const isCorSelected = selCorridor === cor.id;
         const isConnectedToSelCountry =
-          selCountry !== null && (cor.from === selCountry || cor.to === selCountry);
+          selCountry !== null &&
+          (cor.from === selCountry || cor.to === selCountry);
         const isSevered = cor.status === "severed";
 
         const passesFilter =
@@ -1323,68 +1910,83 @@ export function NetworkGlobeCanvas({
         if (!passesFilter) continue;
 
         const focusMode = selCountry !== null || selCorridor !== null;
-        const isHighlighted = isCorSelected || (selCorridor === null && isConnectedToSelCountry);
+        const isHighlighted =
+          isCorSelected || (selCorridor === null && isConnectedToSelCountry);
 
+        // Refined slender optical filaments (avoids blown-out white ribbons)
         const baseRadius = isSevered
-          ? 0.0022
-          : (0.0012 + Math.sqrt(Math.max(0.5, cor.filteredTbps) / 135) * 0.0076) *
-            (isHighlighted ? 1.24 : 1.0);
+          ? 0.0019
+          : (0.00085 + Math.sqrt(Math.max(0.5, cor.filteredTbps) / 145) * 0.0044) *
+            (isHighlighted ? 1.38 : 1.0);
 
         if (isHighlighted && selCountry) {
-          // Outbound TX (Cyan) vs Inbound RX (Warm Gold) directional split!
           const fromIsSelected = cor.from === selCountry;
           if (fromIsSelected) {
-            tmpColorA.setHex(0x22d3ee); // outgoing start
-            tmpColorB.setHex(cor.status === "congested" ? 0xf43f5e : 0xfbbf24);
+            tmpColorA.setHex(0x22f0ff);
+            tmpColorB.setHex(cor.status === "congested" ? 0xf43f5e : 0xffb830);
           } else {
-            tmpColorA.setHex(cor.status === "congested" ? 0xf43f5e : 0xfbbf24);
-            tmpColorB.setHex(0x22d3ee);
+            tmpColorA.setHex(cor.status === "congested" ? 0xf43f5e : 0xffb830);
+            tmpColorB.setHex(0x22f0ff);
           }
         } else {
           getStatusColor(cor.status, cor.utilizationPct, tmpColorA);
           tmpColorB.copy(tmpColorA);
         }
 
-        updateArcTubeVertices(arc, baseRadius, tmpColorA, tmpColorB, isSevered);
+        updateArcTubeVertices(arc, baseRadius, tmpColorA, tmpColorB);
+
+        arc.material.uniforms.uSevered.value = isSevered ? 1.0 : 0.0;
+        arc.material.uniforms.uPulseSpeed.value =
+          0.25 +
+          Math.min(0.75, 28 / Math.max(24, cor.rttMs)) +
+          (cor.status === "congested" ? 0.35 : 0);
 
         if (focusMode) {
-          arc.material.opacity = isHighlighted
-            ? 0.94
+          arc.material.uniforms.uOpacity.value = isHighlighted
+            ? 0.78
             : isSevered
-              ? 0.45
-              : 0.075;
+              ? 0.42
+              : 0.06;
         } else {
-          arc.material.opacity = isSevered
-            ? 0.85
+          arc.material.uniforms.uOpacity.value = isSevered
+            ? 0.84
             : cor.status === "congested" || cor.status === "rerouted"
-              ? 0.88
-              : 0.56 + Math.min(0.28, cor.filteredTbps / 160);
+              ? 0.68
+              : 0.38 + Math.min(0.24, cor.filteredTbps / 150);
         }
 
-        // Allocate bidirectional packets if corridor is active and not hidden/dimmed out
         if (isSevered || (!isHighlighted && focusMode)) continue;
 
-        const maxCountPerLane = isHighlighted ? 42 : 24;
+        const maxCountPerLane = isHighlighted ? 18 : 10;
         const fwdCount = Math.min(
           maxCountPerLane,
-          Math.max(2, Math.round(Math.sqrt(cor.filteredForwardTbps) * (isHighlighted ? 4.4 : 2.3)))
+          Math.max(
+            1,
+            Math.round(
+              Math.sqrt(cor.filteredForwardTbps) * (isHighlighted ? 2.2 : 1.15)
+            )
+          )
         );
         const revCount = Math.min(
           maxCountPerLane,
-          Math.max(2, Math.round(Math.sqrt(cor.filteredReverseTbps) * (isHighlighted ? 4.4 : 2.3)))
+          Math.max(
+            1,
+            Math.round(
+              Math.sqrt(cor.filteredReverseTbps) * (isHighlighted ? 2.2 : 1.15)
+            )
+          )
         );
 
         const speedFactor =
           0.11 +
           Math.min(0.32, 22 / Math.max(28, cor.rttMs)) +
           (cor.status === "congested" ? 0.14 : 0);
+        const sizeBase =
+          0.056 + Math.min(0.068, Math.sqrt(cor.filteredTbps) * 0.0075);
 
-        const sizeBase = 0.058 + Math.min(0.08, Math.sqrt(cor.filteredTbps) * 0.0085);
-
-        // Forward lane (from -> to)
         let fwdHex = 0x38bdf8;
         if (selCountry) {
-          fwdHex = cor.from === selCountry ? 0x22d3ee : 0xfbbf24;
+          fwdHex = cor.from === selCountry ? 0x38f6ff : 0xffb72b;
         } else if (cor.status === "congested") {
           fwdHex = 0xfb7185;
         } else if (cor.status === "rerouted") {
@@ -1393,21 +1995,20 @@ export function NetworkGlobeCanvas({
           fwdHex = 0x22d3ee;
         }
 
-        for (let p = 0; p < fwdCount && packetCursor < MAX_PACKETS; p++) {
-          const slot = packetSlots[packetCursor++];
+        for (let p = 0; p < fwdCount && cometCursor < MAX_COMETS; p++) {
+          const slot = cometSlots[cometCursor++];
           slot.corridorIndex = arcIdx;
           slot.direction = 1;
-          slot.progress = (p / fwdCount + (arcIdx * 0.17) % 1) % 1;
+          slot.progress = (p / fwdCount + ((arcIdx * 0.17) % 1)) % 1;
           slot.speed = speedFactor * (0.94 + (p % 3) * 0.06);
-          slot.size = sizeBase * (isHighlighted ? 1.28 : 1.0);
+          slot.size = sizeBase * (isHighlighted ? 1.25 : 1.0);
           slot.color.setHex(fwdHex);
           slot.active = true;
         }
 
-        // Reverse lane (to -> from)
-        let revHex = 0x10b981;
+        let revHex = 0x34d399;
         if (selCountry) {
-          revHex = cor.to === selCountry ? 0x22d3ee : 0xfbbf24;
+          revHex = cor.to === selCountry ? 0x38f6ff : 0xffb72b;
         } else if (cor.status === "congested") {
           revHex = 0xf43f5e;
         } else if (cor.status === "rerouted") {
@@ -1416,24 +2017,28 @@ export function NetworkGlobeCanvas({
           revHex = 0x34d399;
         }
 
-        for (let p = 0; p < revCount && packetCursor < MAX_PACKETS; p++) {
-          const slot = packetSlots[packetCursor++];
+        for (let p = 0; p < revCount && cometCursor < MAX_COMETS; p++) {
+          const slot = cometSlots[cometCursor++];
           slot.corridorIndex = arcIdx;
           slot.direction = -1;
-          slot.progress = (p / revCount + (arcIdx * 0.31) % 1) % 1;
+          slot.progress = (p / revCount + ((arcIdx * 0.31) % 1)) % 1;
           slot.speed = speedFactor * (0.9 + (p % 4) * 0.05);
-          slot.size = sizeBase * (isHighlighted ? 1.28 : 1.0);
+          slot.size = sizeBase * (isHighlighted ? 1.25 : 1.0);
           slot.color.setHex(revHex);
           slot.active = true;
         }
       }
 
-      // Deactivate remaining particle slots
-      for (let i = packetCursor; i < MAX_PACKETS; i++) {
-        packetSlots[i].active = false;
-        packetAlphas[i] = 0;
+      for (let i = cometCursor; i < MAX_COMETS; i++) {
+        cometSlots[i].active = false;
+        const baseIdx = i * COMET_TAIL_COUNT;
+        packetAlphas[baseIdx] = 0;
+        packetAlphas[baseIdx + 1] = 0;
+        packetAlphas[baseIdx + 2] = 0;
       }
-      const alphaAttr = packetGeom.getAttribute("aAlpha") as THREE.BufferAttribute;
+      const alphaAttr = packetGeom.getAttribute(
+        "aAlpha"
+      ) as THREE.BufferAttribute;
       alphaAttr.needsUpdate = true;
     };
 
@@ -1457,17 +2062,16 @@ export function NetworkGlobeCanvas({
       flyAnim.startPos.copy(camera.position).normalize();
       flyAnim.endDir.copy(latLngToVector3(target.lat, target.lng, 1)).normalize();
       flyAnim.startDist = camera.position.length();
-      flyAnim.endDist = THREE.MathUtils.clamp(target.distance ?? 2.15, 1.45, 3.6);
+      flyAnim.endDist = THREE.MathUtils.clamp(target.distance ?? 2.15, 1.45, 4.2);
     };
 
     zoomRef.current = (delta: number) => {
       const dist = camera.position.length();
-      const targetDist = THREE.MathUtils.clamp(dist + delta, 1.35, 4.2);
-      camera.position.setLength(targetDist);
+      camera.position.setLength(THREE.MathUtils.clamp(dist + delta, 1.35, 5.2));
       controls.update();
     };
 
-    // Raycasting & click/hover interaction
+    // Raycasting & hover telemetry tooltip
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     let downX = 0;
@@ -1478,26 +2082,36 @@ export function NetworkGlobeCanvas({
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
       pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+      return {
+        localX: ev.clientX - rect.left,
+        localY: ev.clientY - rect.top,
+      };
     };
 
-    const resolveCountryFromLatLng = (lat: number, lng: number): string | null => {
-      // Exact polygon match among our 42 hub countries
+    const resolveCountryFromLatLng = (
+      lat: number,
+      lng: number
+    ): string | null => {
       for (const poly of countryPolys) {
         if (!COUNTRY_BY_ISO_NUMERIC.has(poly.isoNumeric)) continue;
         const [minLng, minLat, maxLng, maxLat] = poly.bbox;
-        if (lng < minLng || lng > maxLng || lat < minLat || lat > maxLat) continue;
+        if (lng < minLng || lng > maxLng || lat < minLat || lat > maxLat) {
+          continue;
+        }
         for (const p of poly.rings) {
           if (p.length > 0 && pointInRing(lng, lat, p[0])) {
             return COUNTRY_BY_ISO_NUMERIC.get(poly.isoNumeric)!.code;
           }
         }
       }
-      // Fallback nearest hub within 8 degrees (for small island states like Singapore)
       let bestCode: string | null = null;
       let bestDist = 8.0;
       for (const hub of COUNTRY_HUBS) {
         const dLat = hub.lat - lat;
-        const dLng = Math.min(Math.abs(hub.lng - lng), 360 - Math.abs(hub.lng - lng));
+        const dLng = Math.min(
+          Math.abs(hub.lng - lng),
+          360 - Math.abs(hub.lng - lng)
+        );
         const d = Math.hypot(dLat, dLng);
         if (d < bestDist) {
           bestDist = d;
@@ -1514,20 +2128,23 @@ export function NetworkGlobeCanvas({
 
     const onPointerMove = (ev: PointerEvent) => {
       const now = performance.now();
-      if (now - lastHoverTs < 45) return;
+      if (now - lastHoverTs < 40) return;
       lastHoverTs = now;
-      getPointerNDC(ev);
+      const { localX, localY } = getPointerNDC(ev);
       raycaster.setFromCamera(pointer, camera);
 
-      const hits = raycaster.intersectObject(pillarMesh, false);
-      if (hits.length > 0 && hits[0].instanceId !== undefined) {
-        const hub = COUNTRY_HUBS[hits[0].instanceId];
-        if (hub) {
-          renderer.domElement.style.cursor = "pointer";
-          if (propsRef.current.hoveredCountryCode !== hub.code) {
-            propsRef.current.onHoverCountry(hub.code);
+      if (propsRef.current.layers.pillars) {
+        const hits = raycaster.intersectObject(pillarMesh, false);
+        if (hits.length > 0 && hits[0].instanceId !== undefined) {
+          const hub = COUNTRY_HUBS[hits[0].instanceId];
+          if (hub) {
+            renderer.domElement.style.cursor = "pointer";
+            if (propsRef.current.hoveredCountryCode !== hub.code) {
+              propsRef.current.onHoverCountry(hub.code);
+            }
+            setHoverTip({ type: "country", id: hub.code, x: localX, y: localY });
+            return;
           }
-          return;
         }
       }
 
@@ -1535,11 +2152,17 @@ export function NetworkGlobeCanvas({
       if (propsRef.current.layers.arcs && visibleArcs.length > 0) {
         const arcHits = raycaster.intersectObjects(visibleArcs, false);
         if (arcHits.length > 0) {
+          const cid = arcHits[0].object.userData.corridorId as
+            | string
+            | undefined;
           renderer.domElement.style.cursor = "pointer";
           if (propsRef.current.hoveredCountryCode !== null) {
             propsRef.current.onHoverCountry(null);
           }
-          return;
+          if (cid) {
+            setHoverTip({ type: "corridor", id: cid, x: localX, y: localY });
+            return;
+          }
         }
       }
 
@@ -1547,16 +2170,23 @@ export function NetworkGlobeCanvas({
       if (propsRef.current.hoveredCountryCode !== null) {
         propsRef.current.onHoverCountry(null);
       }
+      setHoverTip(null);
+    };
+
+    const onPointerLeave = () => {
+      setHoverTip(null);
+      if (propsRef.current.hoveredCountryCode !== null) {
+        propsRef.current.onHoverCountry(null);
+      }
     };
 
     const onPointerUp = (ev: PointerEvent) => {
       const dist = Math.hypot(ev.clientX - downX, ev.clientY - downY);
-      if (dist >= 5) return; // Ignore orbit drags
+      if (dist >= 5) return;
 
       getPointerNDC(ev);
       raycaster.setFromCamera(pointer, camera);
 
-      // 1) Pillars
       if (propsRef.current.layers.pillars) {
         const pillarHits = raycaster.intersectObject(pillarMesh, false);
         if (pillarHits.length > 0 && pillarHits[0].instanceId !== undefined) {
@@ -1568,12 +2198,13 @@ export function NetworkGlobeCanvas({
         }
       }
 
-      // 2) Arc tubes
       if (propsRef.current.layers.arcs) {
         const visibleArcs = arcMeshes.filter((m) => m.visible);
         const arcHits = raycaster.intersectObjects(visibleArcs, false);
         if (arcHits.length > 0) {
-          const cid = arcHits[0].object.userData.corridorId as string | undefined;
+          const cid = arcHits[0].object.userData.corridorId as
+            | string
+            | undefined;
           if (cid) {
             propsRef.current.onSelectCorridor(cid);
             return;
@@ -1581,7 +2212,6 @@ export function NetworkGlobeCanvas({
         }
       }
 
-      // 3) Earth surface polygon picking
       const earthHits = raycaster.intersectObject(earthMesh, false);
       if (earthHits.length > 0) {
         const { lat, lng } = vector3ToLatLng(earthHits[0].point);
@@ -1592,49 +2222,70 @@ export function NetworkGlobeCanvas({
         }
       }
 
-      // Empty sky/ocean click clears selection
       propsRef.current.onSelectCountry(null);
     };
 
     renderer.domElement.addEventListener("pointerdown", onPointerDown);
     renderer.domElement.addEventListener("pointermove", onPointerMove);
+    renderer.domElement.addEventListener("pointerleave", onPointerLeave);
     renderer.domElement.addEventListener("pointerup", onPointerUp);
 
-    // Resize observer
     const resizeObserver = new ResizeObserver(() => {
       const w = Math.max(1, container.clientWidth);
       const h = Math.max(1, container.clientHeight);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      composer.setSize(w, h);
+      bloomPass.setSize(w, h);
     });
     resizeObserver.observe(container);
 
-    // Animation loop
     let animFrame = 0;
     let prevTime = performance.now();
     let labelTimer = 0;
+    let elapsedSec = 0;
 
     const animate = (now: number) => {
       animFrame = requestAnimationFrame(animate);
       const dt = Math.min(0.05, (now - prevTime) / 1000);
       prevTime = now;
+      elapsedSec += dt;
 
-      // Smooth camera fly-to
       if (flyAnim.active) {
         const elapsed = now - flyAnim.startTime;
         const rawT = Math.min(1, elapsed / flyAnim.duration);
         const eased = 1 - Math.pow(1 - rawT, 3);
-        const qStart = new THREE.Quaternion().setFromUnitVectors(UP_VEC, flyAnim.startPos);
-        const qEnd = new THREE.Quaternion().setFromUnitVectors(UP_VEC, flyAnim.endDir);
+        const qStart = new THREE.Quaternion().setFromUnitVectors(
+          UP_VEC,
+          flyAnim.startPos
+        );
+        const qEnd = new THREE.Quaternion().setFromUnitVectors(
+          UP_VEC,
+          flyAnim.endDir
+        );
         qStart.slerp(qEnd, eased);
         const dir = UP_VEC.clone().applyQuaternion(qStart).normalize();
-        const dist = THREE.MathUtils.lerp(flyAnim.startDist, flyAnim.endDist, eased);
+        const dist = THREE.MathUtils.lerp(
+          flyAnim.startDist,
+          flyAnim.endDist,
+          eased
+        );
         camera.position.copy(dir.multiplyScalar(dist));
         if (rawT >= 1) flyAnim.active = false;
       }
 
       controls.update();
+
+      // Update continuous shader clocks & cloud drift
+      starMat.uniforms.uTime.value = elapsedSec;
+      pillarMat.uniforms.uTime.value = elapsedSec;
+      ringMat.uniforms.uTime.value = elapsedSec;
+      cloudMesh.rotation.y += dt * 0.0038;
+
+      for (let i = 0; i < arcs.length; i++) {
+        arcs[i].material.uniforms.uTime.value = elapsedSec;
+      }
 
       // Pulse submarine cables during fault scenarios
       const curScenario = propsRef.current.scenario;
@@ -1642,19 +2293,28 @@ export function NetworkGlobeCanvas({
       cableRegionMaterials.forEach((mat, region) => {
         if (curScenario === "red_sea_cut" && region === "red_sea") {
           mat.color.setHex(0xf43f5e);
-          mat.opacity = 0.5 + pulse * 0.45;
-        } else if (curScenario === "transpacific_cut" && region === "transpacific") {
+          mat.opacity = 0.55 + pulse * 0.45;
+        } else if (
+          curScenario === "transpacific_cut" &&
+          region === "transpacific"
+        ) {
           mat.color.setHex(0xf43f5e);
-          mat.opacity = 0.5 + pulse * 0.45;
+          mat.opacity = 0.55 + pulse * 0.45;
         } else {
-          mat.color.setHex(region === "red_sea" || region === "transpacific" ? 0x0ea5e9 : 0x0284c7);
+          mat.color.setHex(
+            region === "red_sea" || region === "transpacific"
+              ? 0x0ea5e9
+              : 0x0284c7
+          );
           mat.opacity = propsRef.current.layers.arcs ? 0.28 : 0.58;
         }
       });
 
-      // Animate Photon Packets along bidirectional lanes
+      // Animate Directional Comet Packet Streams (3-point head + tail sparks)
       if (propsRef.current.layers.arcs) {
-        const pAttr = packetGeom.getAttribute("position") as THREE.BufferAttribute;
+        const pAttr = packetGeom.getAttribute(
+          "position"
+        ) as THREE.BufferAttribute;
         const cAttr = packetGeom.getAttribute("aColor") as THREE.BufferAttribute;
         const sAttr = packetGeom.getAttribute("aSize") as THREE.BufferAttribute;
         const aAttr = packetGeom.getAttribute("aAlpha") as THREE.BufferAttribute;
@@ -1664,30 +2324,41 @@ export function NetworkGlobeCanvas({
         const sArr = sAttr.array as Float32Array;
         const aArr = aAttr.array as Float32Array;
 
-        for (let i = 0; i < MAX_PACKETS; i++) {
-          const slot = packetSlots[i];
+        for (let i = 0; i < MAX_COMETS; i++) {
+          const slot = cometSlots[i];
+          const baseIdx = i * COMET_TAIL_COUNT;
           if (!slot.active) {
-            aArr[i] = 0;
+            aArr[baseIdx] = 0;
+            aArr[baseIdx + 1] = 0;
+            aArr[baseIdx + 2] = 0;
             continue;
           }
+
           slot.progress = (slot.progress + dt * slot.speed) % 1;
           const arc = arcs[slot.corridorIndex];
-          const t = slot.direction === 1 ? slot.progress : 1 - slot.progress;
-          const altOffset = slot.direction === 1 ? 0.004 : -0.004;
-          sampleArcPosition(arc, t, altOffset, tmpVec);
+          const altOffset = slot.direction === 1 ? 0.0045 : -0.0045;
+          const edgeFade = Math.min(1, Math.sin(Math.PI * slot.progress) * 2.8);
 
-          pArr[i * 3] = tmpVec.x;
-          pArr[i * 3 + 1] = tmpVec.y;
-          pArr[i * 3 + 2] = tmpVec.z;
+          for (let k = 0; k < COMET_TAIL_COUNT; k++) {
+            const pIdx = baseIdx + k;
+            const lag = k * 0.017;
+            const rawProg = Math.max(0, slot.progress - lag);
+            const t = slot.direction === 1 ? rawProg : 1 - rawProg;
+            sampleArcPosition(arc, t, altOffset, tmpVec);
 
-          cArr[i * 3] = slot.color.r;
-          cArr[i * 3 + 1] = slot.color.g;
-          cArr[i * 3 + 2] = slot.color.b;
+            pArr[pIdx * 3] = tmpVec.x;
+            pArr[pIdx * 3 + 1] = tmpVec.y;
+            pArr[pIdx * 3 + 2] = tmpVec.z;
 
-          sArr[i] = slot.size;
-          // Smooth fade in/out near landing hubs
-          const edgeFade = Math.sin(Math.PI * slot.progress);
-          aArr[i] = 0.25 + 0.75 * Math.min(1, edgeFade * 2.5);
+            cArr[pIdx * 3] = slot.color.r;
+            cArr[pIdx * 3 + 1] = slot.color.g;
+            cArr[pIdx * 3 + 2] = slot.color.b;
+
+            const tailScale = k === 0 ? 1.0 : k === 1 ? 0.68 : 0.44;
+            const tailAlpha = k === 0 ? 1.0 : k === 1 ? 0.56 : 0.28;
+            sArr[pIdx] = slot.size * tailScale;
+            aArr[pIdx] = (0.2 + 0.8 * edgeFade) * tailAlpha;
+          }
         }
 
         pAttr.needsUpdate = true;
@@ -1696,10 +2367,14 @@ export function NetworkGlobeCanvas({
         aAttr.needsUpdate = true;
       }
 
-      // Render 3D frame
-      renderer.render(scene, camera);
+      // Render via HDR Bloom Composer or direct fallback
+      if (propsRef.current.layers.bloom) {
+        composer.render();
+      } else {
+        renderer.render(scene, camera);
+      }
 
-      // Update projected 2D country hub labels (~14 Hz for crisp low-overhead React sync)
+      // Project 2D hub badges (~14 Hz)
       labelTimer += dt;
       if (labelTimer >= 0.07) {
         labelTimer = 0;
@@ -1750,23 +2425,27 @@ export function NetworkGlobeCanvas({
             hub.code === "KR";
           if (!showCandidate) continue;
 
-          const n = hubNormals[COUNTRY_HUBS.findIndex((x) => x.code === hub.code)];
+          const n =
+            hubNormals[COUNTRY_HUBS.findIndex((x) => x.code === hub.code)];
           if (n.dot(tmpCamDir) < 0.22) continue;
 
-          const tipHeight = 0.032 + Math.sqrt(Math.max(0, st.totalTbps) / 560) * 0.29;
-          tmpProj.copy(n).multiplyScalar(GLOBE_RADIUS + tipHeight + 0.025);
+          const tipHeight =
+            0.036 + Math.sqrt(Math.max(0, st.totalTbps) / 540) * 0.27;
+          tmpProj.copy(n).multiplyScalar(GLOBE_RADIUS + tipHeight + 0.032);
           tmpProj.project(camera);
 
           const x = (tmpProj.x * 0.5 + 0.5) * curW;
           const y = (-tmpProj.y * 0.5 + 0.5) * curH;
           const leftPad = curW >= 960 ? 314 : 44;
           const rightPad = curW >= 960 ? 344 : 44;
-          if (x < leftPad || x > curW - rightPad || y < 92 || y > curH - 86) continue;
+          if (x < leftPad || x > curW - rightPad || y < 92 || y > curH - 86) {
+            continue;
+          }
 
-          // Avoid label overlap unless selected/hovered
           if (!isSelected && !isHovered) {
+            const minGapX = curW < 640 ? 98 : 76;
             const overlaps = occupied.some(
-              (o) => Math.abs(o.x - x) < 76 && Math.abs(o.y - y) < 26
+              (o) => Math.abs(o.x - x) < minGapX && Math.abs(o.y - y) < 28
             );
             if (overlaps) continue;
           }
@@ -1801,6 +2480,7 @@ export function NetworkGlobeCanvas({
       controls.removeEventListener("end", onControlEnd);
       renderer.domElement.removeEventListener("pointerdown", onPointerDown);
       renderer.domElement.removeEventListener("pointermove", onPointerMove);
+      renderer.domElement.removeEventListener("pointerleave", onPointerLeave);
       renderer.domElement.removeEventListener("pointerup", onPointerUp);
       controls.dispose();
 
@@ -1809,6 +2489,9 @@ export function NetworkGlobeCanvas({
       earthGeom.dispose();
       earthMat.dispose();
       earthPainter.dispose();
+      cloudGeom.dispose();
+      cloudMat.dispose();
+      cloudTex.dispose();
       atmosGeom.dispose();
       atmosMat.dispose();
       coastlineGeom.dispose();
@@ -1821,6 +2504,8 @@ export function NetworkGlobeCanvas({
       cableRegionMaterials.forEach((m) => m.dispose());
       pillarBaseGeom.dispose();
       pillarMat.dispose();
+      crownGeom.dispose();
+      crownMat.dispose();
       ringGeom.dispose();
       ringMat.dispose();
       arcs.forEach((a) => {
@@ -1829,6 +2514,10 @@ export function NetworkGlobeCanvas({
       });
       packetGeom.dispose();
       packetMat.dispose();
+      bloomPass.dispose();
+      outputPass.dispose();
+      rt.dispose();
+      composer.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
@@ -1836,7 +2525,6 @@ export function NetworkGlobeCanvas({
     };
   }, []);
 
-  // Re-sync dynamic scene buffers on state change
   useEffect(() => {
     syncDataRef.current?.();
   }, [
@@ -1865,6 +2553,72 @@ export function NetworkGlobeCanvas({
     );
   }
 
+  // Render live hover telemetry tooltip
+  let tooltipNode: React.ReactNode = null;
+  if (hoverTip) {
+    const style: React.CSSProperties = {
+      transform: `translate3d(${hoverTip.x + 14}px, ${Math.max(76, hoverTip.y - 12)}px, 0)`,
+    };
+    if (hoverTip.type === "country") {
+      const hub = COUNTRY_BY_CODE.get(hoverTip.id);
+      const st = hub ? snapshot.countryStats.get(hub.code) : null;
+      if (hub && st) {
+        const sm = STATUS_META[st.status];
+        tooltipNode = (
+          <div className="globe-hover-tooltip" style={style}>
+            <div className="tt-head">
+              <span>
+                {hub.flag} {lang === "ko" ? hub.nameKo : hub.nameEn}
+              </span>
+              <span
+                className="tt-badge"
+                style={{ color: sm.color, backgroundColor: sm.bg }}
+              >
+                {lang === "ko" ? sm.labelKo : sm.labelEn}
+              </span>
+            </div>
+            <div className="tt-grid mono">
+              <span className="accent-cyan">{formatTbps(st.totalTbps)}</span>
+              <span>{st.utilizationPct.toFixed(0)}% load</span>
+              <span>{st.avgRttMs} ms</span>
+            </div>
+          </div>
+        );
+      }
+    } else if (hoverTip.type === "corridor") {
+      const cor = snapshot.corridorById.get(hoverTip.id);
+      if (cor) {
+        const a = COUNTRY_BY_CODE.get(cor.from);
+        const b = COUNTRY_BY_CODE.get(cor.to);
+        if (a && b) {
+          const sm = STATUS_META[cor.status];
+          tooltipNode = (
+            <div className="globe-hover-tooltip" style={style}>
+              <div className="tt-head">
+                <span>
+                  {a.flag} {a.code} ↔ {b.flag} {b.code}
+                </span>
+                <span
+                  className="tt-badge"
+                  style={{ color: sm.color, backgroundColor: sm.bg }}
+                >
+                  {lang === "ko" ? sm.labelKo : sm.labelEn}
+                </span>
+              </div>
+              <div className="tt-grid mono">
+                <span className="accent-cyan">{formatTbps(cor.totalTbps)}</span>
+                <span>{Math.round(cor.utilizationPct)}% load</span>
+                <span>
+                  {cor.status === "severed" ? "CUT" : `${cor.rttMs} ms`}
+                </span>
+              </div>
+            </div>
+          );
+        }
+      }
+    }
+  }
+
   return (
     <div ref={containerRef} className="globe-stage" id="globe-canvas-stage">
       <div className="globe-labels-layer">
@@ -1889,6 +2643,7 @@ export function NetworkGlobeCanvas({
           </button>
         ))}
       </div>
+      {tooltipNode}
     </div>
   );
 }

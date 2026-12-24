@@ -296,6 +296,12 @@ export function ControlDock({
                     en: "Solar Day / Night Shading",
                   },
                   {
+                    key: "bloom",
+                    id: "layer-bloom-toggle",
+                    ko: "시네마틱 글로우 (Bloom)",
+                    en: "Cinematic Glow (Bloom)",
+                  },
+                  {
                     key: "autoRotate",
                     id: "layer-autorotate-toggle",
                     ko: "지구본 자동 회전",

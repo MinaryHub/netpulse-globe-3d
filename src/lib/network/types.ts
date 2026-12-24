@@ -151,5 +151,6 @@ export interface LayerVisibility {
   cables: boolean;
   heatmap: boolean;
   dayNight: boolean;
+  bloom: boolean;
   autoRotate: boolean;
 }

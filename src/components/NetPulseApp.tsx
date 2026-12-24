@@ -3,7 +3,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Minus, Plus, RotateCcw, SlidersHorizontal } from "lucide-react";
 import { COUNTRY_BY_CODE } from "@/lib/network/countries";
-import { computeNetworkSnapshot, getCurrentUtcHours } from "@/lib/network/simulation";
+import {
+  computeNetworkSnapshot,
+  getCurrentUtcHours,
+  haversineDistanceKm,
+} from "@/lib/network/simulation";
 import type {
   Language,
   LayerVisibility,
@@ -32,6 +36,7 @@ export function NetPulseApp() {
     cables: true,
     heatmap: true,
     dayNight: true,
+    bloom: true,
     autoRotate: true,
   });
 
@@ -128,7 +133,10 @@ export function NetPulseApp() {
         const b = COUNTRY_BY_CODE.get(cor.to);
         if (a && b) {
           const mid = getMidpointCoords(a, b);
-          flyTo(mid.lat, mid.lng, 2.28);
+          const distKm = haversineDistanceKm(a.lat, a.lng, b.lat, b.lng);
+          const camDist = Math.min(3.9, Math.max(2.35, 1.85 + (distKm / 6371) * 1.15));
+          const tiltLat = distKm > 5000 ? Math.max(-55, Math.min(62, mid.lat - 14)) : mid.lat;
+          flyTo(tiltLat, mid.lng, camDist);
         }
       }
     },
