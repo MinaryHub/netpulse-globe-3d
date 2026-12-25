@@ -3,42 +3,89 @@
 import React, { useMemo, useState } from "react";
 import {
   AlertTriangle,
+  ArrowLeftRight,
   Cable,
   ChevronLeft,
   ChevronRight,
+  Compass,
+  FlaskConical,
   Layers,
   ListOrdered,
+  Play,
+  Radar,
+  RotateCcw,
+  Satellite,
+  ShieldCheck,
   Sliders,
+  Zap,
 } from "lucide-react";
 import { CITY_BY_CODE, CITY_HUBS } from "@/lib/network/countries";
-import { SCENARIO_META, STATUS_META, TRAFFIC_CLASS_META } from "@/lib/network/i18n";
+import {
+  ISOCHRONE_BAND_META,
+  SCENARIO_META,
+  STATUS_META,
+  TRAFFIC_CLASS_META,
+} from "@/lib/network/i18n";
+import { HYPERSCALER_META, STORY_TOURS } from "@/lib/network/metadata";
 import { formatTbps } from "@/lib/network/simulation";
 import type {
   GlobalNetworkSnapshot,
+  IsochroneBand,
+  IsochroneMapResult,
   Language,
   LayerVisibility,
+  ProviderFilter,
   ScenarioId,
   ScopeFilter,
   TrafficFilter,
+  TracerouteResult,
 } from "@/lib/network/types";
+
+export type DockTabId = "controls" | "lab" | "rankings";
 
 interface ControlDockProps {
   snapshot: GlobalNetworkSnapshot;
   scenario: ScenarioId;
   trafficFilter: TrafficFilter;
   scopeFilter: ScopeFilter;
+  providerFilter: ProviderFilter;
   minBandwidthTbps: number;
   layers: LayerVisibility;
   lang: Language;
+  activeTab: DockTabId;
   selectedCountryCode: string | null;
   selectedCorridorId: string | null;
+  customCutCount: number;
+  ddosTargetCode: string;
+  anycastMitigation: boolean;
+  traceSource: string;
+  traceDest: string;
+  traceActive: boolean;
+  tracerouteResult: TracerouteResult | null;
+  isochroneEnabled: boolean;
+  isochroneOrigin: string;
+  isochroneMap: IsochroneMapResult | null;
+  activeTourId: string | null;
   collapsed: boolean;
+  onChangeTab: (tab: DockTabId) => void;
   onToggleCollapse: () => void;
   onChangeScenario: (s: ScenarioId) => void;
   onChangeTrafficFilter: (f: TrafficFilter) => void;
   onChangeScopeFilter: (s: ScopeFilter) => void;
+  onChangeProviderFilter: (p: ProviderFilter) => void;
   onChangeMinBandwidth: (bw: number) => void;
   onToggleLayer: (key: keyof LayerVisibility) => void;
+  onClearCustomCuts: () => void;
+  onChangeDdosTarget: (code: string) => void;
+  onToggleAnycast: () => void;
+  onChangeTraceSource: (code: string) => void;
+  onChangeTraceDest: (code: string) => void;
+  onSwapTraceEndpoints: () => void;
+  onLaunchTraceRace: (src?: string, dst?: string) => void;
+  onClearTrace: () => void;
+  onToggleIsochrone: () => void;
+  onChangeIsochroneOrigin: (code: string) => void;
+  onStartTour: (tourId: string) => void;
   onSelectCountry: (code: string) => void;
   onSelectCorridor: (id: string) => void;
 }
@@ -48,39 +95,91 @@ const SCENARIO_LIST: ScenarioId[] = [
   "red_sea_cut",
   "transpacific_cut",
   "global_surge",
+  "ddos_attack",
 ];
 
 const FILTER_LIST: TrafficFilter[] = ["all", "video", "cloud", "ai", "realtime"];
 const SCOPE_LIST: ScopeFilter[] = ["all", "international", "domestic"];
+const PROVIDER_LIST: ProviderFilter[] = [
+  "all",
+  "google",
+  "meta",
+  "microsoft",
+  "aws",
+];
+const ISO_BANDS: IsochroneBand[] = [
+  "ultra",
+  "regional",
+  "intercontinental",
+  "remote",
+];
 
 export function ControlDock({
   snapshot,
   scenario,
   trafficFilter,
   scopeFilter,
+  providerFilter,
   minBandwidthTbps,
   layers,
   lang,
+  activeTab,
   selectedCountryCode,
   selectedCorridorId,
+  customCutCount,
+  ddosTargetCode,
+  anycastMitigation,
+  traceSource,
+  traceDest,
+  traceActive,
+  tracerouteResult,
+  isochroneEnabled,
+  isochroneOrigin,
+  isochroneMap,
+  activeTourId,
   collapsed,
+  onChangeTab,
   onToggleCollapse,
   onChangeScenario,
   onChangeTrafficFilter,
   onChangeScopeFilter,
+  onChangeProviderFilter,
   onChangeMinBandwidth,
   onToggleLayer,
+  onClearCustomCuts,
+  onChangeDdosTarget,
+  onToggleAnycast,
+  onChangeTraceSource,
+  onChangeTraceDest,
+  onSwapTraceEndpoints,
+  onLaunchTraceRace,
+  onClearTrace,
+  onToggleIsochrone,
+  onChangeIsochroneOrigin,
+  onStartTour,
   onSelectCountry,
   onSelectCorridor,
 }: ControlDockProps) {
-  const [tab, setTab] = useState<"controls" | "rankings">("controls");
   const [rankMode, setRankMode] = useState<"corridors" | "cities" | "countries">(
     "corridors"
   );
 
+  const sortedCityOptions = useMemo(() => {
+    return [...CITY_HUBS].sort((a, b) =>
+      (lang === "ko" ? a.cityKo : a.cityEn).localeCompare(
+        lang === "ko" ? b.cityKo : b.cityEn
+      )
+    );
+  }, [lang]);
+
   const topCorridors = useMemo(() => {
     return [...snapshot.corridors]
-      .filter((c) => scopeFilter === "all" || c.scope === scopeFilter)
+      .filter(
+        (c) =>
+          c.isEraActive &&
+          c.passesProviderFilter &&
+          (scopeFilter === "all" || c.scope === scopeFilter)
+      )
       .sort((a, b) => b.filteredTbps - a.filteredTbps)
       .slice(0, 15);
   }, [snapshot.corridors, scopeFilter]);
@@ -88,19 +187,24 @@ export function ControlDock({
   const topCities = useMemo(() => {
     return [...CITY_HUBS]
       .map((hub) => ({ hub, st: snapshot.cityStats.get(hub.code)! }))
-      .filter((x) => Boolean(x.st))
-      .sort((a, b) => b.st.totalTbps - a.st.totalTbps)
+      .filter((x) => Boolean(x.st) && x.st.filteredTbps > 0)
+      .sort((a, b) => b.st.filteredTbps - a.st.filteredTbps)
       .slice(0, 15);
   }, [snapshot.cityStats]);
 
   const topCountries = useMemo(() => {
-    return snapshot.countryTotals.slice(0, 15);
+    return snapshot.countryTotals.filter((c) => c.filteredTbps > 0).slice(0, 15);
   }, [snapshot.countryTotals]);
 
   const maxCorridorBw = topCorridors[0]?.filteredTbps || 1;
-  const maxCityBw = topCities[0]?.st.totalTbps || 1;
-  const maxCountryBw = topCountries[0]?.totalTbps || 1;
+  const maxCityBw = topCities[0]?.st.filteredTbps || 1;
+  const maxCountryBw = topCountries[0]?.filteredTbps || 1;
   const activeScenarioMeta = SCENARIO_META[scenario];
+
+  const fastestTraceRtt = useMemo(() => {
+    if (!tracerouteResult || tracerouteResult.paths.length === 0) return 0;
+    return Math.min(...tracerouteResult.paths.map((p) => p.totalRttMs));
+  }, [tracerouteResult]);
 
   if (collapsed) {
     return (
@@ -112,7 +216,7 @@ export function ControlDock({
         aria-label="Open controls panel"
       >
         <Sliders size={15} />
-        <span>{lang === "ko" ? "제어 · 순위" : "Controls"}</span>
+        <span>{lang === "ko" ? "제어 · 분석랩 · 순위" : "Controls & Lab"}</span>
         <ChevronRight size={14} />
       </button>
     );
@@ -126,23 +230,34 @@ export function ControlDock({
             id="dock-tab-controls"
             type="button"
             role="tab"
-            aria-selected={tab === "controls"}
-            className={`dock-tab ${tab === "controls" ? "is-active" : ""}`}
-            onClick={() => setTab("controls")}
+            aria-selected={activeTab === "controls"}
+            className={`dock-tab ${activeTab === "controls" ? "is-active" : ""}`}
+            onClick={() => onChangeTab("controls")}
           >
-            <Sliders size={13} />
-            <span>{lang === "ko" ? "제어 · 시나리오" : "Controls"}</span>
+            <Sliders size={12} />
+            <span>{lang === "ko" ? "제어" : "Control"}</span>
+          </button>
+          <button
+            id="dock-tab-lab"
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "lab"}
+            className={`dock-tab ${activeTab === "lab" ? "is-active" : ""}`}
+            onClick={() => onChangeTab("lab")}
+          >
+            <FlaskConical size={12} />
+            <span>{lang === "ko" ? "분석랩" : "Lab"}</span>
           </button>
           <button
             id="dock-tab-rankings"
             type="button"
             role="tab"
-            aria-selected={tab === "rankings"}
-            className={`dock-tab ${tab === "rankings" ? "is-active" : ""}`}
-            onClick={() => setTab("rankings")}
+            aria-selected={activeTab === "rankings"}
+            className={`dock-tab ${activeTab === "rankings" ? "is-active" : ""}`}
+            onClick={() => onChangeTab("rankings")}
           >
-            <ListOrdered size={13} />
-            <span>{lang === "ko" ? "Top 순위" : "Rankings"}</span>
+            <ListOrdered size={12} />
+            <span>{lang === "ko" ? "순위" : "Ranks"}</span>
           </button>
         </div>
         <button
@@ -156,14 +271,37 @@ export function ControlDock({
         </button>
       </div>
 
-      {tab === "controls" ? (
+      {customCutCount > 0 && (
+        <div className="chaos-banner chaos-banner-top" id="chaos-active-banner">
+          <div className="chaos-banner-text">
+            <AlertTriangle size={13} className="accent-coral" />
+            <span>
+              {lang === "ko"
+                ? `수동 Chaos 단선 ${customCutCount}개 적용 중`
+                : `${customCutCount} Manual Chaos Cut(s) Active`}
+            </span>
+          </div>
+          <button
+            id="chaos-reset-all-btn"
+            type="button"
+            className="mini-action-btn"
+            onClick={onClearCustomCuts}
+          >
+            <RotateCcw size={11} />
+            <span>{lang === "ko" ? "복구" : "Restore"}</span>
+          </button>
+        </div>
+      )}
+
+      {activeTab === "controls" && (
         <div className="dock-body">
+
           {/* Scenario Simulation */}
           <section className="dock-section">
             <h2 className="section-heading">
               <AlertTriangle size={12} />
               <span>
-                {lang === "ko" ? "백본 장애 · 트래픽 시나리오" : "Backbone Scenarios"}
+                {lang === "ko" ? "백본 장애 · 위협 시나리오" : "Backbone Scenarios"}
               </span>
             </h2>
             <div className="scenario-grid">
@@ -175,7 +313,9 @@ export function ControlDock({
                     key={sid}
                     id={meta.btnId}
                     type="button"
-                    className={`scenario-card ${active ? "is-active" : ""} sev-${meta.severity}`}
+                    className={`scenario-card ${active ? "is-active" : ""} sev-${meta.severity} ${
+                      sid === "ddos_attack" ? "span-2" : ""
+                    }`}
                     onClick={() => onChangeScenario(sid)}
                   >
                     <div className="scenario-card-title">
@@ -189,6 +329,56 @@ export function ControlDock({
                 );
               })}
             </div>
+
+            {scenario === "ddos_attack" && (
+              <div className="ddos-control-box" id="ddos-control-panel">
+                <div className="ddos-row">
+                  <label htmlFor="ddos-target-select" className="ddos-label">
+                    {lang === "ko" ? "공격 타깃 도시" : "Attack Target"}
+                  </label>
+                  <select
+                    id="ddos-target-select"
+                    className="compact-select"
+                    value={ddosTargetCode}
+                    onChange={(e) => onChangeDdosTarget(e.target.value)}
+                  >
+                    {sortedCityOptions.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.flag} {lang === "ko" ? c.cityKo : c.cityEn} ({c.code})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <button
+                  id="anycast-scrubbing-toggle"
+                  type="button"
+                  role="switch"
+                  aria-checked={anycastMitigation}
+                  className={`anycast-btn ${anycastMitigation ? "is-on" : ""}`}
+                  onClick={onToggleAnycast}
+                >
+                  <span className="anycast-btn-left">
+                    <ShieldCheck size={14} />
+                    <span>
+                      {lang === "ko"
+                        ? "Anycast 분산 스크러빙 방어"
+                        : "Anycast Scrubbing Shield"}
+                    </span>
+                  </span>
+                  <span className="mono anycast-state">
+                    {anycastMitigation ? "ON" : "OFF"}
+                  </span>
+                </button>
+                {anycastMitigation && snapshot.scrubbedGlobalTbps > 0 && (
+                  <div className="ddos-scrub-readout mono">
+                    {lang === "ko" ? "전방 16개 거점 흡수 차단량:" : "Mitigated Upstream:"}{" "}
+                    <strong className="accent-emerald">
+                      {formatTbps(snapshot.scrubbedGlobalTbps)}
+                    </strong>
+                  </div>
+                )}
+              </div>
+            )}
 
             {activeScenarioMeta.alertKo && (
               <div
@@ -243,6 +433,45 @@ export function ControlDock({
                         }}
                       />
                     )}
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* F4: Hyperscaler Cloud & Subsea Consortium Filter */}
+          <section className="dock-section">
+            <h2 className="section-heading">
+              <span>
+                {lang === "ko"
+                  ? "빅테크 · 클라우드 해저망 (F4)"
+                  : "Hyperscaler Subsea Mesh"}
+              </span>
+            </h2>
+            <div className="filter-pills">
+              {PROVIDER_LIST.map((p) => {
+                const active = providerFilter === p;
+                const dotColor =
+                  p === "all" ? "#e2e8f0" : HYPERSCALER_META[p].color;
+                const label =
+                  p === "all"
+                    ? lang === "ko"
+                      ? "전체 사업자"
+                      : "All Owners"
+                    : HYPERSCALER_META[p].short;
+                return (
+                  <button
+                    key={p}
+                    id={`provider-filter-${p}`}
+                    type="button"
+                    className={`filter-pill ${active ? "is-active" : ""}`}
+                    onClick={() => onChangeProviderFilter(p)}
+                  >
+                    <span
+                      className="pill-color-dot"
+                      style={{ backgroundColor: dotColor }}
+                    />
                     <span>{label}</span>
                   </button>
                 );
@@ -339,13 +568,20 @@ export function ControlDock({
                     id: "layer-cables-toggle",
                     ko: "실제 해저 광케이블 (735)",
                     en: "Submarine Fiber Cables (735)",
-                    icon: true,
+                    icon: "cable",
+                  },
+                  {
+                    key: "leo",
+                    id: "layer-leo-toggle",
+                    ko: "저궤도 위성 레이저망 (LEO 48기)",
+                    en: "LEO Space Laser Mesh (48)",
+                    icon: "leo",
                   },
                   {
                     key: "heatmap",
                     id: "layer-heatmap-toggle",
-                    ko: "국가 합산 표면 히트맵",
-                    en: "Country Surface Heatmap",
+                    ko: "국가/등시선 표면 히트맵",
+                    en: "Surface Choropleth Heatmap",
                   },
                   {
                     key: "dayNight",
@@ -379,7 +615,11 @@ export function ControlDock({
                     onClick={() => onToggleLayer(item.key)}
                   >
                     <span className="layer-row-label">
-                      {"icon" in item && item.icon ? <Cable size={13} /> : null}
+                      {"icon" in item && item.icon === "cable" ? (
+                        <Cable size={13} />
+                      ) : "icon" in item && item.icon === "leo" ? (
+                        <Satellite size={13} />
+                      ) : null}
                       {lang === "ko" ? item.ko : item.en}
                     </span>
                     <span className="toggle-switch">
@@ -391,7 +631,257 @@ export function ControlDock({
             </div>
           </section>
         </div>
-      ) : (
+      )}
+
+      {activeTab === "lab" && (
+        <div className="dock-body">
+          {/* F1: 3D Multi-Hop Virtual Traceroute & Packet Race */}
+          <section className="dock-section lab-card">
+            <div className="lab-card-header">
+              <h2 className="section-heading">
+                <Compass size={13} className="accent-cyan" />
+                <span>
+                  {lang === "ko"
+                    ? "3D 경로 추적 · 패킷 레이스"
+                    : "3D Traceroute & Packet Race"}
+                </span>
+              </h2>
+              {traceActive && (
+                <button
+                  id="trace-clear-btn"
+                  type="button"
+                  className="mini-action-btn"
+                  onClick={onClearTrace}
+                >
+                  {lang === "ko" ? "해제" : "Clear"}
+                </button>
+              )}
+            </div>
+
+            <div className="trace-selector-row">
+              <select
+                id="trace-source-select"
+                className="compact-select"
+                value={traceSource}
+                onChange={(e) => onChangeTraceSource(e.target.value)}
+                aria-label="Source city"
+              >
+                {sortedCityOptions.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.flag} {lang === "ko" ? c.cityKo : c.code}
+                  </option>
+                ))}
+              </select>
+
+              <button
+                id="trace-swap-btn"
+                type="button"
+                className="icon-btn"
+                onClick={onSwapTraceEndpoints}
+                title={lang === "ko" ? "출발·도착 교체" : "Swap endpoints"}
+              >
+                <ArrowLeftRight size={13} />
+              </button>
+
+              <select
+                id="trace-dest-select"
+                className="compact-select"
+                value={traceDest}
+                onChange={(e) => onChangeTraceDest(e.target.value)}
+                aria-label="Destination city"
+              >
+                {sortedCityOptions.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.flag} {lang === "ko" ? c.cityKo : c.code}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="trace-presets">
+              {(
+                [
+                  ["SEL", "LON", "서울→런던"],
+                  ["SEL", "SAO", "서울→상파울루"],
+                  ["TYO", "FRA", "도쿄→독일"],
+                  ["MRS", "SIN", "마르세유→SG"],
+                ] as const
+              ).map(([s, d, labelKo]) => (
+                <button
+                  key={`${s}-${d}`}
+                  type="button"
+                  className="preset-chip"
+                  onClick={() => onLaunchTraceRace(s, d)}
+                >
+                  {lang === "ko" ? labelKo : `${s}→${d}`}
+                </button>
+              ))}
+            </div>
+
+            <button
+              id="launch-packet-race-btn"
+              type="button"
+              className="primary-glow-btn"
+              onClick={() => onLaunchTraceRace()}
+            >
+              <Zap size={13} />
+              <span>
+                {traceActive
+                  ? lang === "ko"
+                    ? "광속 패킷 레이스 재발사"
+                    : "Re-launch Photon Race"
+                  : lang === "ko"
+                    ? "경로 추적 & 패킷 레이스 시작"
+                    : "Launch 3D Traceroute Race"}
+              </span>
+            </button>
+
+            {tracerouteResult && (
+              <div className="trace-results-list" id="traceroute-results">
+                {tracerouteResult.paths.map((p) => {
+                  const isFastest = p.totalRttMs === fastestTraceRtt;
+                  return (
+                    <div key={p.kind} className="trace-path-card">
+                      <div className="trace-path-top">
+                        <span className="trace-path-title">
+                          <span
+                            className="pill-color-dot"
+                            style={{ backgroundColor: p.color }}
+                          />
+                          {lang === "ko" ? p.labelKo : p.labelEn}
+                        </span>
+                        <span className="mono trace-rtt" style={{ color: p.color }}>
+                          {p.totalRttMs} ms
+                          {isFastest && (
+                            <span className="fastest-pill">
+                              {lang === "ko" ? "최단" : "WIN"}
+                            </span>
+                          )}
+                        </span>
+                      </div>
+                      <div className="trace-hops mono">
+                        {p.isOrbital
+                          ? `${tracerouteResult.sourceCode} ⇢ 550km Vacuum ISL ⇢ ${tracerouteResult.destCode}`
+                          : p.cityCodes.join(" → ")}
+                      </div>
+                      <div className="trace-meta mono">
+                        <span>{p.totalDistanceKm.toLocaleString()} km</span>
+                        <span>
+                          {p.isOrbital
+                            ? "c = 300,000 km/s"
+                            : `Max ${p.bottleneckUtilPct}% load`}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* F3: Ping Isochrone Reachability Radar */}
+          <section className="dock-section lab-card">
+            <div className="lab-card-header">
+              <h2 className="section-heading">
+                <Radar size={13} className="accent-emerald" />
+                <span>
+                  {lang === "ko"
+                    ? "지연시간 등시선 레이더 (F3)"
+                    : "Ping Isochrone Radar"}
+                </span>
+              </h2>
+              <button
+                id="isochrone-toggle-btn"
+                type="button"
+                role="switch"
+                aria-checked={isochroneEnabled}
+                className={`mini-toggle-pill ${isochroneEnabled ? "is-on" : ""}`}
+                onClick={onToggleIsochrone}
+              >
+                {isochroneEnabled ? "ON" : "OFF"}
+              </button>
+            </div>
+
+            <div className="ddos-row">
+              <label htmlFor="isochrone-origin-select" className="ddos-label">
+                {lang === "ko" ? "출발 기준 도시" : "Origin Hub"}
+              </label>
+              <select
+                id="isochrone-origin-select"
+                className="compact-select"
+                value={isochroneOrigin}
+                onChange={(e) => onChangeIsochroneOrigin(e.target.value)}
+              >
+                {sortedCityOptions.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.flag} {lang === "ko" ? c.cityKo : c.cityEn} ({c.code})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {isochroneMap && (
+              <div className="isochrone-bands" id="isochrone-band-summary">
+                {ISO_BANDS.map((band) => {
+                  const bm = ISOCHRONE_BAND_META[band];
+                  const count = isochroneMap.bandCounts[band];
+                  return (
+                    <div key={band} className="iso-band-row">
+                      <span className="mix-name">
+                        <span
+                          className="pill-color-dot"
+                          style={{ backgroundColor: bm.color }}
+                        />
+                        {lang === "ko" ? bm.labelKo : bm.labelEn}
+                        <span className="muted-pct mono">{bm.rangeText}</span>
+                      </span>
+                      <span className="mono mix-val">
+                        {count}
+                        {lang === "ko" ? "개 도시" : " hubs"}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* F6: Guided Story Briefing Tours */}
+          <section className="dock-section lab-card">
+            <h2 className="section-heading">
+              <Play size={12} className="accent-amber" />
+              <span>
+                {lang === "ko"
+                  ? "시네마틱 브리핑 투어 (F6)"
+                  : "Guided Story Tours"}
+              </span>
+            </h2>
+            <div className="tour-list">
+              {STORY_TOURS.map((tour) => {
+                const isRunning = activeTourId === tour.id;
+                return (
+                  <button
+                    key={tour.id}
+                    id={`tour-start-${tour.id}`}
+                    type="button"
+                    className={`tour-item-btn ${isRunning ? "is-active" : ""}`}
+                    onClick={() => onStartTour(tour.id)}
+                  >
+                    <div className="tour-item-title">
+                      <span>{lang === "ko" ? tour.titleKo : tour.titleEn}</span>
+                      <span className="tour-badge mono">
+                        {lang === "ko" ? tour.badgeKo : tour.badgeEn}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {activeTab === "rankings" && (
         <div className="dock-body">
           <div className="rank-subtabs-3">
             <button
@@ -470,7 +960,7 @@ export function ControlDock({
                               ? "국제"
                               : "INTL"}
                         </span>{" "}
-                        {Math.round(cor.utilizationPct)}% load
+                        {Math.round(cor.utilizationPct)}% · RFS {cor.rfsYear}
                       </span>
                       <span>
                         {cor.status === "severed"
@@ -490,7 +980,7 @@ export function ControlDock({
             <div className="rank-list">
               {topCities.map(({ hub, st }, idx) => {
                 const stMeta = STATUS_META[st.status];
-                const pct = Math.max(4, (st.totalTbps / maxCityBw) * 100);
+                const pct = Math.max(4, (st.filteredTbps / maxCityBw) * 100);
                 const isSelected = selectedCountryCode === hub.code;
                 return (
                   <button
@@ -509,7 +999,7 @@ export function ControlDock({
                         </span>
                       </span>
                       <span className="rank-val mono">
-                        {formatTbps(st.totalTbps)}
+                        {formatTbps(st.filteredTbps)}
                       </span>
                     </div>
                     <div className="rank-bar-track">
@@ -522,7 +1012,7 @@ export function ControlDock({
                       />
                     </div>
                     <div className="rank-item-meta mono">
-                      <span>{st.globalSharePct.toFixed(1)}% share</span>
+                      <span>{st.filteredSharePct.toFixed(1)}% share</span>
                       <span>{st.activePeers} peers</span>
                     </div>
                   </button>
@@ -535,7 +1025,7 @@ export function ControlDock({
             <div className="rank-list">
               {topCountries.map((country, idx) => {
                 const stMeta = STATUS_META[country.status];
-                const pct = Math.max(4, (country.totalTbps / maxCountryBw) * 100);
+                const pct = Math.max(4, (country.filteredTbps / maxCountryBw) * 100);
                 return (
                   <button
                     key={country.countryCode}
@@ -554,7 +1044,7 @@ export function ControlDock({
                         </span>
                       </span>
                       <span className="rank-val mono">
-                        {formatTbps(country.totalTbps)}
+                        {formatTbps(country.filteredTbps)}
                       </span>
                     </div>
                     <div className="rank-bar-track">
@@ -567,7 +1057,7 @@ export function ControlDock({
                       />
                     </div>
                     <div className="rank-item-meta mono">
-                      <span>{country.globalSharePct.toFixed(1)}% share</span>
+                      <span>{country.filteredSharePct.toFixed(1)}% share</span>
                       <span>{country.cityCodes.join(" · ")}</span>
                     </div>
                   </button>

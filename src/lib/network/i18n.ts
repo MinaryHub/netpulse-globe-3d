@@ -1,5 +1,6 @@
 import type {
   CorridorStatus,
+  IsochroneBand,
   Language,
   ScenarioId,
   TrafficClass,
@@ -70,13 +71,26 @@ export const SCENARIO_META: Record<
     btnId: "scenario-surge-btn",
     labelKo: "글로벌 트래픽 급증",
     labelEn: "Global Peak Surge",
-    descKo: "대형 스트리밍·DDoS 볼륨 폭주",
-    descEn: "Live-stream & volumetric DDoS surge",
+    descKo: "대형 스트리밍·AI 동기화 피크",
+    descEn: "Live-stream & AI cluster sync surge",
     alertKo:
-      "전 세계 주요 도시 IXP 볼륨 급증(영상·AI 동기화·DDoS) 시뮬레이션 활성화 — 핵심 도시간 트렁크 가동률이 85~99% 구간에 도달했습니다.",
+      "전 세계 주요 도시 IXP 볼륨 급증(영상·AI 동기화) 시뮬레이션 활성화 — 핵심 도시간 트렁크 가동률이 85~99% 구간에 도달했습니다.",
     alertEn:
-      "Global volumetric surge active — Live video, AI sync & DDoS bursts pushing major city trunks into 85–99% utilization.",
+      "Global volumetric surge active — Live video & AI sync bursts pushing major city trunks into 85–99% utilization.",
     severity: "warning",
+  },
+  ddos_attack: {
+    id: "ddos_attack",
+    btnId: "scenario-ddos-btn",
+    labelKo: "DDoS 공격 · Anycast",
+    labelEn: "DDoS & Anycast",
+    descKo: "다권역 공격 파동 & 스크러빙 방어",
+    descEn: "Volumetric DDoS wave & scrubbing",
+    alertKo:
+      "다권역 봇넷 볼륨메트릭 DDoS 공격 파동 감지 — Anycast 분산 스크러빙 방어를 켜면 전 세계 16개 Tier-1 거점에서 공격 트래픽을 근접 흡수·차단합니다.",
+    alertEn:
+      "Multi-region volumetric DDoS wave detected — Enable Anycast Distributed Scrubbing to absorb attack bursts across 16 Tier-1 scrubbing hubs.",
+    severity: "critical",
   },
 };
 
@@ -113,6 +127,36 @@ export const STATUS_META: Record<
     labelEn: "Severed",
     color: "#fb7185",
     bg: "rgba(244, 63, 94, 0.24)",
+  },
+};
+
+export const ISOCHRONE_BAND_META: Record<
+  IsochroneBand,
+  { labelKo: string; labelEn: string; rangeText: string; color: string }
+> = {
+  ultra: {
+    labelKo: "초저지연 권역",
+    labelEn: "Ultra-Low",
+    rangeText: "< 40 ms",
+    color: "#10b981",
+  },
+  regional: {
+    labelKo: "권역 실시간",
+    labelEn: "Regional",
+    rangeText: "40–110 ms",
+    color: "#22d3ee",
+  },
+  intercontinental: {
+    labelKo: "대륙 간 표준",
+    labelEn: "Trans-Ocean",
+    rangeText: "110–200 ms",
+    color: "#f59e0b",
+  },
+  remote: {
+    labelKo: "초장거리·고립",
+    labelEn: "Ultra-Long",
+    rangeText: "200 ms+",
+    color: "#f43f5e",
   },
 };
 

@@ -6,8 +6,15 @@ import {
   ArrowLeft,
   ArrowLeftRight,
   Cable,
+  Cloud,
+  Compass,
   Globe,
+  Radar,
+  Radio,
+  Scissors,
+  ShieldCheck,
   Timer,
+  Wrench,
   X,
 } from "lucide-react";
 import {
@@ -16,10 +23,12 @@ import {
   CITY_HUBS,
 } from "@/lib/network/countries";
 import { STATUS_META, TRAFFIC_CLASS_META } from "@/lib/network/i18n";
+import { getCityCloudMeta, HYPERSCALER_META } from "@/lib/network/metadata";
 import { formatTbps } from "@/lib/network/simulation";
 import type {
   GlobalNetworkSnapshot,
   Language,
+  LiveTelemetryPayload,
   TrafficClass,
 } from "@/lib/network/types";
 
@@ -28,8 +37,15 @@ interface TrafficInspectorProps {
   lang: Language;
   selectedCountryCode: string | null;
   selectedCorridorId: string | null;
+  highlightedCableName: string | null;
+  liveFeedEnabled: boolean;
+  liveTelemetry: LiveTelemetryPayload | null;
   onSelectCountry: (code: string | null) => void;
   onSelectCorridor: (corridorId: string | null) => void;
+  onToggleChaosCut: (corridorId: string) => void;
+  onHighlightCable: (cableName: string | null) => void;
+  onTraceFromCity: (code: string) => void;
+  onIsochroneFromCity: (code: string) => void;
   onClose: () => void;
 }
 
@@ -40,8 +56,15 @@ export function TrafficInspector({
   lang,
   selectedCountryCode,
   selectedCorridorId,
+  highlightedCableName,
+  liveFeedEnabled,
+  liveTelemetry,
   onSelectCountry,
   onSelectCorridor,
+  onToggleChaosCut,
+  onHighlightCable,
+  onTraceFromCity,
+  onIsochroneFromCity,
   onClose,
 }: TrafficInspectorProps) {
   const [peerSort, setPeerSort] = useState<"volume" | "rtt" | "util">("volume");
@@ -66,14 +89,16 @@ export function TrafficInspector({
     if (!selectedCountryCode) return [];
     const items = snapshot.corridors
       .filter(
-        (cor) => cor.from === selectedCountryCode || cor.to === selectedCountryCode
+        (cor) =>
+          cor.isEraActive &&
+          (cor.from === selectedCountryCode || cor.to === selectedCountryCode)
       )
       .map((cor) => {
         const isFrom = cor.from === selectedCountryCode;
         const peerCode = isFrom ? cor.to : cor.from;
         const peer = CITY_BY_CODE.get(peerCode)!;
-        const txTbps = isFrom ? cor.forwardTbps : cor.reverseTbps;
-        const rxTbps = isFrom ? cor.reverseTbps : cor.forwardTbps;
+        const txTbps = isFrom ? cor.filteredForwardTbps : cor.filteredReverseTbps;
+        const rxTbps = isFrom ? cor.filteredReverseTbps : cor.filteredForwardTbps;
         return { cor, peer, txTbps, rxTbps };
       });
 
@@ -84,7 +109,7 @@ export function TrafficInspector({
         return b.cor.rttMs - a.cor.rttMs;
       }
       if (peerSort === "util") return b.cor.utilizationPct - a.cor.utilizationPct;
-      return b.cor.totalTbps - a.cor.totalTbps;
+      return b.cor.filteredTbps - a.cor.filteredTbps;
     });
     return items;
   }, [selectedCountryCode, snapshot.corridors, peerSort]);
@@ -166,9 +191,7 @@ export function TrafficInspector({
                   ? lang === "ko"
                     ? "국내 백본"
                     : "Domestic"
-                  : lang === "ko"
-                    ? "국제 백본"
-                    : "International"}
+                  : `RFS ${selectedCorridor.rfsYear}`}
               </span>
             </div>
 
@@ -190,6 +213,34 @@ export function TrafficInspector({
             </button>
           </div>
 
+          {/* P2-1 Interactive Chaos Trunk Cut Button */}
+          <button
+            id="chaos-cut-btn"
+            type="button"
+            className={`chaos-cut-action-btn ${selectedCorridor.isCustomCut ? "is-cut" : ""}`}
+            onClick={() => onToggleChaosCut(selectedCorridor.id)}
+          >
+            {selectedCorridor.isCustomCut ? (
+              <>
+                <Wrench size={14} />
+                <span>
+                  {lang === "ko"
+                    ? "수동 단선 복구 (Restore Trunk)"
+                    : "Restore Severed Trunk"}
+                </span>
+              </>
+            ) : (
+              <>
+                <Scissors size={14} />
+                <span>
+                  {lang === "ko"
+                    ? "이 백본 단선 시뮬레이션 (Chaos Cut)"
+                    : "Simulate Trunk Cut (Chaos What-If)"}
+                </span>
+              </>
+            )}
+          </button>
+
           {selectedCorridor.rerouteNoteKo && (
             <div className="scenario-alert sev-critical">
               <AlertTriangle size={14} className="alert-icon" />
@@ -204,10 +255,10 @@ export function TrafficInspector({
           <div className="stat-grid-2">
             <div className="stat-box">
               <span className="stat-label">
-                {lang === "ko" ? "양방향 총 대역폭" : "Total Throughput"}
+                {lang === "ko" ? "표시 대역폭" : "Filtered Throughput"}
               </span>
               <span className="stat-val mono accent-cyan">
-                {formatTbps(selectedCorridor.totalTbps)}
+                {formatTbps(selectedCorridor.filteredTbps)}
               </span>
             </div>
             <div className="stat-box">
@@ -241,16 +292,33 @@ export function TrafficInspector({
             </div>
           </div>
 
+          {selectedCorridor.providers.length > 0 && (
+            <div className="country-meta-badges">
+              {selectedCorridor.providers.map((p) => (
+                <span
+                  key={p}
+                  className="meta-pill mono"
+                  style={{ borderColor: HYPERSCALER_META[p].color }}
+                >
+                  <Cloud size={11} style={{ color: HYPERSCALER_META[p].color }} />
+                  {HYPERSCALER_META[p].short}
+                </span>
+              ))}
+            </div>
+          )}
+
           <section className="dock-section">
             <h3 className="section-heading">
               {lang === "ko" ? "양방향 트래픽 흐름 (TX / RX)" : "Directional Balance"}
             </h3>
             <div className="dir-labels mono">
               <span className="accent-cyan">
-                {hubA.code} → {hubB.code}: {formatTbps(selectedCorridor.forwardTbps)}
+                {hubA.code} → {hubB.code}:{" "}
+                {formatTbps(selectedCorridor.filteredForwardTbps)}
               </span>
               <span className="accent-amber">
-                {hubB.code} → {hubA.code}: {formatTbps(selectedCorridor.reverseTbps)}
+                {hubB.code} → {hubA.code}:{" "}
+                {formatTbps(selectedCorridor.filteredReverseTbps)}
               </span>
             </div>
             <div className="split-bar">
@@ -269,9 +337,8 @@ export function TrafficInspector({
             </div>
             <div className="capacity-note mono">
               {lang === "ko" ? "설계 최대 용량" : "Trunk Capacity"}:{" "}
-              {formatTbps(selectedCorridor.capacityTbps)} (
-              {lang === "ko" ? "직선 거리" : "Great-circle"}{" "}
-              {selectedCorridor.distanceKm.toLocaleString()} km)
+              {formatTbps(selectedCorridor.capacityTbps)} · RFS{" "}
+              {selectedCorridor.rfsYear}
             </div>
           </section>
 
@@ -313,19 +380,34 @@ export function TrafficInspector({
             </div>
           </section>
 
+          {/* P1-2 Interactive Subsea Cable Tags (hover or click illuminates 3D ocean path) */}
           <section className="dock-section">
             <h3 className="section-heading">
               <Cable size={12} />
               <span>
-                {lang === "ko" ? "경유 해저·육상 광케이블" : "Underlying Cable Systems"}
+                {lang === "ko"
+                  ? "경유 광케이블 (클릭 시 해저경로 발광)"
+                  : "Cable Systems (Click to Glow on Globe)"}
               </span>
             </h3>
             <div className="cable-tag-list">
-              {selectedCorridor.cableNames.map((name) => (
-                <span key={name} className="cable-tag">
-                  {name}
-                </span>
-              ))}
+              {selectedCorridor.cableNames.map((name) => {
+                const isPinned = highlightedCableName === name;
+                return (
+                  <button
+                    key={name}
+                    type="button"
+                    className={`cable-tag interactive-cable-tag ${isPinned ? "is-pinned" : ""}`}
+                    onMouseEnter={() => onHighlightCable(name)}
+                    onMouseLeave={() => {
+                      if (!isPinned) onHighlightCable(null);
+                    }}
+                    onClick={() => onHighlightCable(isPinned ? null : name)}
+                  >
+                    🌊 {name}
+                  </button>
+                );
+              })}
             </div>
           </section>
         </div>
@@ -337,13 +419,15 @@ export function TrafficInspector({
   if (selectedCity && cityStats) {
     const stMeta = STATUS_META[cityStats.status];
     const txRatio =
-      cityStats.totalTbps > 0
-        ? (cityStats.outboundTbps / cityStats.totalTbps) * 100
+      cityStats.filteredTbps > 0
+        ? (cityStats.filteredOutboundTbps / cityStats.filteredTbps) * 100
         : 50;
     const maxPeerBw = Math.max(
       1,
-      ...connectedPeers.map((p) => p.cor.totalTbps)
+      ...connectedPeers.map((p) => p.cor.filteredTbps)
     );
+    const cloudMeta = getCityCloudMeta(selectedCity);
+    const livePdb = liveTelemetry?.peeringDbByCountry[selectedCity.countryCode];
 
     return (
       <aside className="side-dock dock-right" id="traffic-inspector">
@@ -381,8 +465,18 @@ export function TrafficInspector({
               {lang === "ko" ? stMeta.labelKo : stMeta.labelEn}
             </span>
             <span className="meta-pill mono">
-              {selectedCity.tier === "tier1" ? "Tier-1 Mega" : "Regional Hub"}
+              {cloudMeta.aiTier === "supercluster"
+                ? "AI Supercluster"
+                : selectedCity.tier === "tier1"
+                  ? "Tier-1 Mega"
+                  : "Regional Hub"}
             </span>
+            {cityStats.isAnycastScrubber && (
+              <span className="meta-pill mono accent-emerald">
+                <ShieldCheck size={11} />
+                Anycast PoP
+              </span>
+            )}
             <span className="meta-pill mono">
               <Cable size={11} />
               {selectedCity.submarineLandings}{" "}
@@ -394,6 +488,51 @@ export function TrafficInspector({
                 ? `+${selectedCity.utcOffset}`
                 : selectedCity.utcOffset}
             </span>
+          </div>
+
+          {/* Quick Lab Action Buttons (F1 Traceroute & F3 Isochrone) */}
+          <div className="city-quick-lab-row">
+            <button
+              id="city-trace-from-here-btn"
+              type="button"
+              className="city-lab-btn"
+              onClick={() => onTraceFromCity(selectedCity.code)}
+            >
+              <Compass size={13} className="accent-cyan" />
+              <span>{lang === "ko" ? "여기서 경로 추적" : "Trace from Hub"}</span>
+            </button>
+            <button
+              id="city-isochrone-here-btn"
+              type="button"
+              className="city-lab-btn"
+              onClick={() => onIsochroneFromCity(selectedCity.code)}
+            >
+              <Radar size={13} className="accent-emerald" />
+              <span>{lang === "ko" ? "등시선 기준점" : "Isochrone Origin"}</span>
+            </button>
+          </div>
+
+          {/* F4 Cloud Regions & P2-2 Live PeeringDB Telemetry */}
+          <div className="cloud-region-strip">
+            {cloudMeta.clouds.map((c) => (
+              <span
+                key={c}
+                className="cloud-chip mono"
+                style={{ borderColor: `${HYPERSCALER_META[c].color}55` }}
+              >
+                <span
+                  className="pill-color-dot"
+                  style={{ backgroundColor: HYPERSCALER_META[c].color }}
+                />
+                {HYPERSCALER_META[c].short}
+              </span>
+            ))}
+            {liveFeedEnabled && livePdb && (
+              <span className="cloud-chip mono accent-emerald">
+                <Radio size={10} />
+                PeeringDB {livePdb.ixpCount} IXPs
+              </span>
+            )}
           </div>
 
           {sisterCities.length > 1 && (
@@ -426,10 +565,10 @@ export function TrafficInspector({
           <div className="stat-grid-2">
             <div className="stat-box">
               <span className="stat-label">
-                {lang === "ko" ? "총 트래픽 처리량" : "Total Throughput"}
+                {lang === "ko" ? "트래픽 처리량" : "Throughput"}
               </span>
               <span className="stat-val mono accent-cyan">
-                {formatTbps(cityStats.totalTbps)}
+                {formatTbps(cityStats.filteredTbps)}
               </span>
             </div>
             <div className="stat-box">
@@ -437,7 +576,7 @@ export function TrafficInspector({
                 {lang === "ko" ? "글로벌 비중" : "Global Share"}
               </span>
               <span className="stat-val mono">
-                {cityStats.globalSharePct.toFixed(1)}%
+                {cityStats.filteredSharePct.toFixed(1)}%
               </span>
             </div>
             <div className="stat-box">
@@ -465,10 +604,11 @@ export function TrafficInspector({
             </h3>
             <div className="dir-labels mono">
               <span className="accent-cyan">
-                TX {formatTbps(cityStats.outboundTbps)} ({txRatio.toFixed(0)}%)
+                TX {formatTbps(cityStats.filteredOutboundTbps)} ({txRatio.toFixed(0)}%)
               </span>
               <span className="accent-amber">
-                RX {formatTbps(cityStats.inboundTbps)} ({(100 - txRatio).toFixed(0)}%)
+                RX {formatTbps(cityStats.filteredInboundTbps)} (
+                {(100 - txRatio).toFixed(0)}%)
               </span>
             </div>
             <div className="split-bar">
@@ -559,7 +699,7 @@ export function TrafficInspector({
                 const pct =
                   cor.status === "severed"
                     ? 0
-                    : Math.max(4, (cor.totalTbps / maxPeerBw) * 100);
+                    : Math.max(4, (cor.filteredTbps / maxPeerBw) * 100);
                 return (
                   <button
                     key={cor.id}
@@ -616,7 +756,7 @@ export function TrafficInspector({
   const topGlobalCities = [...CITY_HUBS]
     .map((hub) => ({ hub, st: snapshot.cityStats.get(hub.code)! }))
     .filter((x) => Boolean(x.st))
-    .sort((a, b) => b.st.totalTbps - a.st.totalTbps)
+    .sort((a, b) => b.st.filteredTbps - a.st.filteredTbps)
     .slice(0, 6);
 
   return (
@@ -625,7 +765,7 @@ export function TrafficInspector({
         <div className="inspector-title-row">
           <Globe size={16} className="accent-cyan" />
           <h2 className="inspector-country-name">
-            {lang === "ko" ? "글로벌 트래픽 구성" : "Global Traffic Mix"}
+            {lang === "ko" ? "글로벌 트래픽 인텔리전스" : "Global Traffic Mix"}
           </h2>
         </div>
         <button
@@ -640,10 +780,41 @@ export function TrafficInspector({
       </div>
 
       <div className="dock-body">
+        {liveFeedEnabled && liveTelemetry && (
+          <div className="live-feed-box" id="live-telemetry-summary">
+            <div className="live-feed-head">
+              <span className="accent-emerald">
+                <Radio size={12} />{" "}
+                {lang === "ko"
+                  ? "실시간 인터넷 관측 피드 활성"
+                  : "Live Telemetry Active"}
+              </span>
+              <span className="mono muted-pct">
+                {liveTelemetry.globalIxpCount} IXPs
+              </span>
+            </div>
+            {liveTelemetry.outageAlerts.length > 0 ? (
+              <div className="live-alert-items">
+                {liveTelemetry.outageAlerts.slice(0, 2).map((al) => (
+                  <div key={al.id} className="live-alert-line">
+                    • [{al.countryCode}] {al.summary}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="live-alert-line">
+                {lang === "ko"
+                  ? "PeeringDB & IODA 기준 대규모 BGP 이상 징후 없음"
+                  : "PeeringDB & IODA nominal — no major BGP blackouts"}
+              </div>
+            )}
+          </div>
+        )}
+
         <p className="overview-hint">
           {lang === "ko"
-            ? "전 세계 63개 주요 IXP·해저케이블 육양 도시의 트래픽과 150개 도시간 백본을 클릭해 TX/RX 흐름과 지연시간을 분석할 수 있습니다."
-            : "Click any of the 63 major IXP & submarine landing cities or 150 city-to-city arcs to inspect directional TX/RX flow and RTT latency."}
+            ? "63개 IXP·육양 도시와 150개 백본을 클릭해 수동 단선(Chaos Cut), 3D 경로 추적, 해저케이블 발광 경로를 실험해 보세요."
+            : "Click any of the 63 hubs or 150 trunks to trigger Chaos Cuts, 3D Traceroutes, or Subsea Cable path highlights."}
         </p>
 
         <section className="dock-section">
@@ -712,7 +883,7 @@ export function TrafficInspector({
                   </span>
                 </span>
                 <span className="mono accent-cyan">
-                  {formatTbps(st.totalTbps)}
+                  {formatTbps(st.filteredTbps)}
                 </span>
               </button>
             ))}

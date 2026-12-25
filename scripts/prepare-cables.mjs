@@ -145,11 +145,70 @@ async function main() {
       }
       if (segments.length === 0) continue;
 
+      const rules = [
+        [/\bjupiter\b/i, 2020, ["google", "meta", "aws"]],
+        [/\bmarea\b/i, 2018, ["meta", "microsoft", "aws"]],
+        [/\b2africa\b/i, 2024, ["meta"]],
+        [/\bgrace[\s-]*hopper\b/i, 2022, ["google"]],
+        [/\bdunant\b/i, 2021, ["google"]],
+        [/\bequiano\b/i, 2022, ["google"]],
+        [/\bcurie\b/i, 2019, ["google"]],
+        [/\bfirmina\b/i, 2023, ["google"]],
+        [/\bhumboldt\b/i, 2027, ["google"]],
+        [/\bnuvem\b/i, 2026, ["google"]],
+        [/\btopaz\b/i, 2023, ["google"]],
+        [/\b(bluemed|blue-raman|raman|\bblue\b)\b/i, 2024, ["google"]],
+        [/\bfaster\b/i, 2016, ["google"]],
+        [/\bunity\b/i, 2010, ["google"]],
+        [/\bamiti[eé]\b/i, 2022, ["meta", "microsoft"]],
+        [/\bbifrost\b/i, 2025, ["meta", "aws"]],
+        [/\becho\b/i, 2024, ["google", "meta"]],
+        [/\bapricot\b/i, 2026, ["google", "meta"]],
+        [/\bplcn\b/i, 2020, ["google", "meta"]],
+        [/\b(havfrue|aec-2)\b/i, 2020, ["google", "meta", "microsoft"]],
+        [/\baec-1\b/i, 2016, ["microsoft"]],
+        [/\b(ncp|new cross pacific)\b/i, 2018, ["microsoft"]],
+        [/\bhawaiki\b/i, 2018, ["aws"]],
+        [/\bsouthern cross next\b/i, 2022, ["aws"]],
+        [/\bindigo\b/i, 2019, ["google"]],
+        [/\bmonet\b/i, 2017, ["google"]],
+        [/\bsjc2\b/i, 2025, ["meta"]],
+        [/\bsjc\b/i, 2013, ["google"]],
+        [/\bapg\b/i, 2016, ["meta"]],
+      ];
+      const prov = new Set();
+      let rfsYear = null;
+      for (const [re, yr, ps] of rules) {
+        if (re.test(name) || re.test(id)) {
+          if (rfsYear === null || yr > rfsYear) rfsYear = yr;
+          for (const p of ps) prov.add(p);
+        }
+      }
+      if (rfsYear === null) {
+        let h = 2166136261;
+        for (let i = 0; i < name.length; i++) {
+          h ^= name.toLowerCase().charCodeAt(i);
+          h = Math.imul(h, 16777619);
+        }
+        h = Math.abs(h);
+        const b = h % 100;
+        rfsYear =
+          b < 18
+            ? 1996 + (h % 9)
+            : b < 42
+              ? 2005 + (h % 9)
+              : b < 76
+                ? 2014 + (h % 8)
+                : 2022 + (h % 7);
+      }
+
       cables.push({
         id,
         name,
         color,
         region: classifyCorridor(segments),
+        rfsYear,
+        providers: Array.from(prov),
         segments,
       });
     }

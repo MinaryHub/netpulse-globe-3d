@@ -1,12 +1,17 @@
 import { CITY_BY_CODE, CITY_HUBS } from "./countries";
 import { CORRIDOR_DEFINITIONS } from "./corridors";
+import { ANYCAST_SCRUBBER_CODES, inferCorridorMetadata } from "./metadata";
 import type {
   AggregatedCountryStats,
   CorridorStatus,
   GlobalNetworkSnapshot,
+  HyperscalerId,
+  ProviderFilter,
   ScenarioId,
+  ScopeFilter,
   SimulatedCityStats,
   SimulatedCorridor,
+  SnapshotOptions,
   TrafficClass,
   TrafficFilter,
 } from "./types";
@@ -33,14 +38,21 @@ export function haversineDistanceKm(
   return EARTH_RADIUS_KM * c;
 }
 
-const CORRIDOR_DISTANCES = new Map<string, number>(
-  CORRIDOR_DEFINITIONS.map((cor) => {
-    const a = CITY_BY_CODE.get(cor.from);
-    const b = CITY_BY_CODE.get(cor.to);
-    if (!a || !b) return [cor.id, 3000];
-    return [cor.id, haversineDistanceKm(a.lat, a.lng, b.lat, b.lng)];
-  })
-);
+const CORRIDOR_DISTANCES = new Map<string, number>();
+const CORRIDOR_ENRICHED_META = new Map<
+  string,
+  { rfsYear: number; providers: HyperscalerId[] }
+>();
+
+for (const cor of CORRIDOR_DEFINITIONS) {
+  const a = CITY_BY_CODE.get(cor.from);
+  const b = CITY_BY_CODE.get(cor.to);
+  CORRIDOR_DISTANCES.set(
+    cor.id,
+    a && b ? haversineDistanceKm(a.lat, a.lng, b.lat, b.lng) : 3000
+  );
+  CORRIDOR_ENRICHED_META.set(cor.id, inferCorridorMetadata(cor));
+}
 
 function gaussian(diff: number, sigma: number): number {
   return Math.exp(-(diff * diff) / (2 * sigma * sigma));
@@ -52,7 +64,7 @@ function circularHourDiff(h1: number, h2: number): number {
 }
 
 export function getLocalDiurnalFactor(utcHours: number, utcOffset: number): number {
-  const localHour = ((utcHours + utcOffset) % 24 + 24) % 24;
+  const localHour = (((utcHours + utcOffset) % 24) + 24) % 24;
   const businessWave = 0.28 * gaussian(circularHourDiff(localHour, 14.0), 3.6);
   const eveningWave = 0.48 * gaussian(circularHourDiff(localHour, 21.5), 3.2);
   return 0.58 + businessWave + eveningWave;
@@ -79,66 +91,137 @@ function determineStatus(
   return "normal";
 }
 
-export function computeNetworkSnapshot(
-  utcHours: number,
-  scenario: ScenarioId,
-  trafficFilter: TrafficFilter,
-  microJitterPhase = 0
-): GlobalNetworkSnapshot {
-  const corridors: SimulatedCorridor[] = [];
-  const corridorById = new Map<string, SimulatedCorridor>();
+interface WorkingCorridor {
+  id: string;
+  from: string;
+  to: string;
+  scope: "international" | "domestic";
+  routeGroup: SimulatedCorridor["routeGroup"];
+  cableNames: string[];
+  rfsYear: number;
+  providers: HyperscalerId[];
+  isCustomCut: boolean;
+  isEraActive: boolean;
+  passesProviderFilter: boolean;
+  origForwardTbps: number;
+  origReverseTbps: number;
+  forwardTbps: number;
+  reverseTbps: number;
+  capacityTbps: number;
+  isSevered: boolean;
+  isRerouted: boolean;
+  rttPenaltyMs: number;
+  distKm: number;
+  opticalDistanceKm: number;
+  mixShare: Record<TrafficClass, number>;
+  rerouteNoteKo?: string;
+  rerouteNoteEn?: string;
+}
 
-  const cityAcc = new Map<
+/**
+ * Finds shortest surviving path between `source` and `target` across non-severed working corridors
+ * so manual Chaos Cuts dynamically redistribute traffic onto real surviving detours.
+ */
+function findSurvivingDetourPath(
+  source: string,
+  target: string,
+  adj: Map<string, Array<{ neighbor: string; corIdx: number; cost: number }>>
+): Array<{ corIdx: number; forwardAligned: boolean }> | null {
+  if (source === target) return null;
+  const dist = new Map<string, number>();
+  const prev = new Map<
     string,
-    {
-      outbound: number;
-      inbound: number;
-      filtered: number;
-      incidentCapacity: number;
-      rttWeightedSum: number;
-      rttWeight: number;
-      activePeers: number;
-      severedPeers: number;
-      hasCongested: boolean;
-      hasRerouted: boolean;
-      hasElevated: boolean;
-      mixTbps: Record<TrafficClass, number>;
-    }
+    { node: string; corIdx: number; neighborFrom: string }
   >();
+  const visited = new Set<string>();
 
-  for (const hub of CITY_HUBS) {
-    cityAcc.set(hub.code, {
-      outbound: 0,
-      inbound: 0,
-      filtered: 0,
-      incidentCapacity: 0,
-      rttWeightedSum: 0,
-      rttWeight: 0,
-      activePeers: 0,
-      severedPeers: 0,
-      hasCongested: false,
-      hasRerouted: false,
-      hasElevated: false,
-      mixTbps: { video: 0, cloud: 0, ai: 0, realtime: 0 },
-    });
+  dist.set(source, 0);
+
+  while (true) {
+    let u: string | null = null;
+    let best = Infinity;
+    for (const [node, d] of dist.entries()) {
+      if (!visited.has(node) && d < best) {
+        best = d;
+        u = node;
+      }
+    }
+    if (!u || u === target) break;
+    visited.add(u);
+
+    const edges = adj.get(u) ?? [];
+    for (const edge of edges) {
+      if (visited.has(edge.neighbor)) continue;
+      const alt = best + edge.cost;
+      if (alt < (dist.get(edge.neighbor) ?? Infinity)) {
+        dist.set(edge.neighbor, alt);
+        prev.set(edge.neighbor, {
+          node: u,
+          corIdx: edge.corIdx,
+          neighborFrom: u,
+        });
+      }
+    }
   }
 
-  let totalGlobalTbps = 0;
-  let filteredGlobalTbps = 0;
-  let activeCorridorCount = 0;
-  let severedCorridorCount = 0;
-  let congestedCorridorCount = 0;
-  let reroutedCorridorCount = 0;
-  let globalRttWeighted = 0;
-  let globalRttWeight = 0;
+  if (!prev.has(target)) return null;
+  const steps: Array<{ corIdx: number; forwardAligned: boolean }> = [];
+  let cur = target;
+  while (cur !== source) {
+    const step = prev.get(cur);
+    if (!step) return null;
+    const def = CORRIDOR_DEFINITIONS[step.corIdx];
+    steps.push({
+      corIdx: step.corIdx,
+      forwardAligned: def.from === step.node,
+    });
+    cur = step.node;
+  }
+  steps.reverse();
+  return steps;
+}
 
-  const classTotalsTbps: Record<TrafficClass, number> = {
-    video: 0,
-    cloud: 0,
-    ai: 0,
-    realtime: 0,
-  };
+export function computeNetworkSnapshot(
+  utcHoursOrOpts: number | SnapshotOptions,
+  scenarioArg: ScenarioId = "normal",
+  trafficFilterArg: TrafficFilter = "all",
+  microJitterPhaseArg = 0
+): GlobalNetworkSnapshot {
+  const opts: SnapshotOptions =
+    typeof utcHoursOrOpts === "number"
+      ? {
+          utcHours: utcHoursOrOpts,
+          scenario: scenarioArg,
+          trafficFilter: trafficFilterArg,
+          microJitterPhase: microJitterPhaseArg,
+        }
+      : utcHoursOrOpts;
 
+  const utcHours = opts.utcHours;
+  const scenario = opts.scenario;
+  const trafficFilter: TrafficFilter = opts.trafficFilter ?? "all";
+  const scopeFilter: ScopeFilter = opts.scopeFilter ?? "all";
+  const providerFilter: ProviderFilter = opts.providerFilter ?? "all";
+  const maxRfsYear = opts.maxRfsYear ?? 2028;
+  const customCuts = new Set<string>(opts.customCutIds ?? []);
+  const ddosTargetCode = opts.ddosTargetCode ?? "IAD";
+  const anycastMitigation = opts.anycastMitigation ?? false;
+  const leoEnabled = opts.leoEnabled ?? false;
+  const liveMultipliers = opts.liveCountryMultipliers;
+  const microJitterPhase = opts.microJitterPhase ?? 0;
+
+  // Historical global traffic capacity scale factor when scrubbing pre-2026 eras
+  const eraVolumeScale =
+    maxRfsYear >= 2025
+      ? 1.0
+      : Math.max(0.18, Math.pow((maxRfsYear - 1994) / 31, 1.35));
+
+  const working: WorkingCorridor[] = [];
+  let leoOffloadTbps = 0;
+  let scrubbedGlobalTbps = 0;
+  const scrubbedByCity = new Map<string, number>();
+
+  // Pass 1: Base traffic, preset scenario physics, RFS era filter, and live telemetry multipliers
   for (const def of CORRIDOR_DEFINITIONS) {
     const hubA = CITY_BY_CODE.get(def.from)!;
     const hubB = CITY_BY_CODE.get(def.to)!;
@@ -146,19 +229,41 @@ export function computeNetworkSnapshot(
     const opticalDistanceKm = Math.round(
       distKm * (def.scope === "domestic" ? 1.18 : 1.28)
     );
+    const meta = CORRIDOR_ENRICHED_META.get(def.id)!;
+    const isEraActive = meta.rfsYear <= maxRfsYear;
+    const passesProviderFilter =
+      providerFilter === "all" || meta.providers.includes(providerFilter);
+    const isCustomCut = customCuts.has(def.id);
 
     const factorA = getLocalDiurnalFactor(utcHours, hubA.utcOffset);
     const factorB = getLocalDiurnalFactor(utcHours, hubB.utcOffset);
+
+    const liveMultA = liveMultipliers?.get(hubA.countryCode) ?? 1.0;
+    const liveMultB = liveMultipliers?.get(hubB.countryCode) ?? 1.0;
+    const liveMult = (liveMultA + liveMultB) * 0.5;
 
     const phaseSeed = (hashSeed(def.id) % 1000) / 1000;
     const micro =
       1 + 0.015 * Math.sin(microJitterPhase * 1.15 + phaseSeed * Math.PI * 2);
 
     let forwardTbps =
-      def.baseForwardTbps * (0.45 * factorA + 0.55 * factorB) * micro;
+      def.baseForwardTbps *
+      (0.45 * factorA + 0.55 * factorB) *
+      micro *
+      eraVolumeScale *
+      liveMult;
     let reverseTbps =
-      def.baseReverseTbps * (0.55 * factorA + 0.45 * factorB) * micro;
-    let capacityTbps = def.capacityTbps;
+      def.baseReverseTbps *
+      (0.55 * factorA + 0.45 * factorB) *
+      micro *
+      eraVolumeScale *
+      liveMult;
+
+    const origForwardTbps = forwardTbps;
+    const origReverseTbps = reverseTbps;
+
+    let capacityTbps =
+      def.capacityTbps * (maxRfsYear >= 2024 ? 1 : Math.max(0.32, eraVolumeScale * 1.12));
     let isSevered = false;
     let isRerouted = false;
     let rttPenaltyMs = 0;
@@ -167,8 +272,10 @@ export function computeNetworkSnapshot(
 
     const mixShare: Record<TrafficClass, number> = { ...def.mix };
 
-    // Apply city-level scenario physics
-    if (scenario === "red_sea_cut") {
+    if (!isEraActive) {
+      forwardTbps = 0;
+      reverseTbps = 0;
+    } else if (scenario === "red_sea_cut") {
       if (def.routeGroup === "red_sea") {
         isSevered = true;
         forwardTbps = 0;
@@ -230,7 +337,7 @@ export function computeNetworkSnapshot(
         def.id === "SFO-TYO" ||
         def.id === "SFO-TPE"
       ) {
-        capacityTbps = def.capacityTbps * 0.44;
+        capacityTbps = capacityTbps * 0.44;
         forwardTbps *= 0.62;
         reverseTbps *= 0.6;
         isRerouted = true;
@@ -281,64 +388,301 @@ export function computeNetworkSnapshot(
         "글로벌 라이브 스트리밍 피크 및 볼륨메트릭 트래픽 급증으로 주요 도시 백본 포화 주의";
       rerouteNoteEn =
         "Global live-stream peak & volumetric burst driving elevated city trunk utilization.";
+    } else if (scenario === "ddos_attack") {
+      const hitsTarget = def.from === ddosTargetCode || def.to === ddosTargetCode;
+      const nearScrubber =
+        ANYCAST_SCRUBBER_CODES.has(def.from) || ANYCAST_SCRUBBER_CODES.has(def.to);
+
+      if (hitsTarget) {
+        const attackBurst = Math.max(18, capacityTbps * 0.68);
+        if (anycastMitigation) {
+          // 84% of volumetric DDoS absorbed upstream at Anycast scrubbing centers
+          const residual = attackBurst * 0.14;
+          if (def.to === ddosTargetCode) forwardTbps += residual;
+          else reverseTbps += residual;
+          const mitigated = attackBurst * 0.86;
+          scrubbedGlobalTbps += mitigated;
+          const scrubberPeer =
+            def.from === ddosTargetCode ? def.to : def.from;
+          const creditCity = ANYCAST_SCRUBBER_CODES.has(scrubberPeer)
+            ? scrubberPeer
+            : ddosTargetCode;
+          scrubbedByCity.set(
+            creditCity,
+            (scrubbedByCity.get(creditCity) ?? 0) + mitigated
+          );
+          rerouteNoteKo =
+            "Anycast 분산 스크러빙 방어 작동 중 — 인입 DDoS 공격 파동의 86%가 전방 Tier-1 거점에서 흡수·차단되어 백본이 안정화되었습니다.";
+          rerouteNoteEn =
+            "Anycast distributed scrubbing active — 86% of volumetric attack traffic mitigated upstream at Tier-1 scrubbing centers.";
+        } else {
+          if (def.to === ddosTargetCode) forwardTbps += attackBurst;
+          else reverseTbps += attackBurst;
+          rttPenaltyMs = 112;
+          rerouteNoteKo = `타깃 허브(${ddosTargetCode})로 수렴하는 대규모 볼륨메트릭 DDoS 공격 파동으로 백본 포화 및 큐잉 지연(+112ms) 발생!`;
+          rerouteNoteEn = `Volumetric DDoS flood converging on ${ddosTargetCode} saturating trunk capacity (+112 ms queueing spike)!`;
+        }
+      } else if (nearScrubber) {
+        if (anycastMitigation) {
+          const edgeScrub = Math.max(6, def.capacityTbps * 0.16);
+          scrubbedGlobalTbps += edgeScrub * 0.35;
+          const sHub = ANYCAST_SCRUBBER_CODES.has(def.from) ? def.from : def.to;
+          scrubbedByCity.set(
+            sHub,
+            (scrubbedByCity.get(sHub) ?? 0) + edgeScrub * 0.35
+          );
+          forwardTbps *= 1.08;
+          reverseTbps *= 1.08;
+        } else {
+          forwardTbps *= 1.24;
+          reverseTbps *= 1.22;
+          rttPenaltyMs = 22;
+        }
+      }
     }
 
-    const rawTotal = forwardTbps + reverseTbps;
-    const maxRenderable = capacityTbps * 0.994;
-    if (!isSevered && rawTotal > maxRenderable && capacityTbps > 0) {
-      const ratio = maxRenderable / rawTotal;
-      forwardTbps *= ratio;
-      reverseTbps *= ratio;
+    if (isCustomCut && isEraActive) {
+      isSevered = true;
+      forwardTbps = 0;
+      reverseTbps = 0;
+      rerouteNoteKo =
+        "사용자 Chaos 단선 주입: 해당 백본이 수동 차단되어 인접 최단 광케이블 우회 경로로 트래픽이 동적 재분배되었습니다.";
+      rerouteNoteEn =
+        "Manual Chaos Cut active: Trunk severed by operator; traffic dynamically rerouted across surviving shortest optical detours.";
     }
 
-    const totalTbps = isSevered ? 0 : forwardTbps + reverseTbps;
-    const utilizationPct = isSevered
-      ? 0
-      : Math.min(100, (totalTbps / Math.max(1, capacityTbps)) * 100);
+    if (isSevered && leoEnabled && isEraActive) {
+      // LEO satellite constellation absorbs ~16% emergency low-latency priority traffic
+      leoOffloadTbps += (origForwardTbps + origReverseTbps) * 0.16;
+    }
 
-    const baseRtt = opticalDistanceKm / 100 + (def.scope === "domestic" ? 4 : 8);
-    const queuePenalty =
-      utilizationPct > 76 ? Math.pow((utilizationPct - 76) / 9, 2) * 6.5 : 0;
-    const rttMs = isSevered ? 0 : Math.round(baseRtt + queuePenalty + rttPenaltyMs);
-
-    const status = determineStatus(utilizationPct, isSevered, isRerouted);
-
-    const mixTbps: Record<TrafficClass, number> = {
-      video: totalTbps * mixShare.video,
-      cloud: totalTbps * mixShare.cloud,
-      ai: totalTbps * mixShare.ai,
-      realtime: totalTbps * mixShare.realtime,
-    };
-
-    const classMultiplier =
-      trafficFilter === "all" ? 1 : mixShare[trafficFilter];
-    const filteredForwardTbps = forwardTbps * classMultiplier;
-    const filteredReverseTbps = reverseTbps * classMultiplier;
-    const filteredTbps = totalTbps * classMultiplier;
-
-    const sim: SimulatedCorridor = {
+    working.push({
       id: def.id,
       from: def.from,
       to: def.to,
       scope: def.scope,
       routeGroup: def.routeGroup,
       cableNames: def.cableNames,
+      rfsYear: meta.rfsYear,
+      providers: meta.providers,
+      isCustomCut,
+      isEraActive,
+      passesProviderFilter,
+      origForwardTbps,
+      origReverseTbps,
+      forwardTbps,
+      reverseTbps,
+      capacityTbps,
+      isSevered,
+      isRerouted,
+      rttPenaltyMs,
+      distKm,
+      opticalDistanceKm,
+      mixShare,
+      rerouteNoteKo,
+      rerouteNoteEn,
+    });
+  }
+
+  // Pass 2: Dynamic Dijkstra Multi-Hop Rerouting for user-injected Chaos Cuts (P2-1)
+  if (customCuts.size > 0) {
+    const adj = new Map<
+      string,
+      Array<{ neighbor: string; corIdx: number; cost: number }>
+    >();
+    for (let i = 0; i < working.length; i++) {
+      const w = working[i];
+      if (!w.isEraActive || w.isSevered) continue;
+      const spareRatio = Math.max(
+        0.08,
+        1 - (w.forwardTbps + w.reverseTbps) / Math.max(1, w.capacityTbps)
+      );
+      const cost = w.opticalDistanceKm / 100 + 8 + (1 / spareRatio) * 8;
+      const listA = adj.get(w.from) ?? [];
+      listA.push({ neighbor: w.to, corIdx: i, cost });
+      adj.set(w.from, listA);
+
+      const listB = adj.get(w.to) ?? [];
+      listB.push({ neighbor: w.from, corIdx: i, cost });
+      adj.set(w.to, listB);
+    }
+
+    const rerouteRetention = leoEnabled ? 0.72 : 0.86;
+    for (let i = 0; i < working.length; i++) {
+      const cutCor = working[i];
+      if (!cutCor.isCustomCut || !cutCor.isEraActive) continue;
+      const detour = findSurvivingDetourPath(cutCor.from, cutCor.to, adj);
+      if (!detour || detour.length === 0) {
+        cutCor.rerouteNoteKo =
+          "사용자 Chaos 단선 주입 — 대체 가능한 지상·해저 우회 경로가 없어 고립(Blackhole) 상태입니다!";
+        cutCor.rerouteNoteEn =
+          "Manual Chaos Cut — No surviving terrestrial/subsea detour exists (Isolated)!";
+        continue;
+      }
+
+      const detourCities = [cutCor.from];
+      let addedDistanceKm = 0;
+      for (const step of detour) {
+        const hop = working[step.corIdx];
+        addedDistanceKm += hop.opticalDistanceKm;
+        const nextCity = step.forwardAligned ? hop.to : hop.from;
+        detourCities.push(nextCity);
+
+        if (step.forwardAligned) {
+          hop.forwardTbps += cutCor.origForwardTbps * rerouteRetention;
+          hop.reverseTbps += cutCor.origReverseTbps * rerouteRetention;
+        } else {
+          hop.reverseTbps += cutCor.origForwardTbps * rerouteRetention;
+          hop.forwardTbps += cutCor.origReverseTbps * rerouteRetention;
+        }
+        hop.isRerouted = true;
+        hop.rttPenaltyMs = Math.max(hop.rttPenaltyMs, 18 + detour.length * 9);
+        if (!hop.rerouteNoteKo) {
+          hop.rerouteNoteKo = `${cutCor.from}↔${cutCor.to} 단선 우회 트래픽 흡수 중 (경유 홉 ${detour.length}개)`;
+          hop.rerouteNoteEn = `Absorbing ${cutCor.from}↔${cutCor.to} Chaos Cut failover (${detour.length}-hop detour)`;
+        }
+      }
+
+      const deltaMs = Math.max(
+        12,
+        Math.round((addedDistanceKm - cutCor.opticalDistanceKm) / 100 + detour.length * 6)
+      );
+      cutCor.rerouteNoteKo = `수동 단선됨 — 트래픽이 ${detourCities.join(" → ")} 우회 경로로 자동 전환되었습니다 (예상 지연 +${deltaMs}ms).`;
+      cutCor.rerouteNoteEn = `Manually severed — Traffic dynamically rerouted via ${detourCities.join(" → ")} (+${deltaMs} ms detour).`;
+    }
+  }
+
+  // Pass 3: Finalize corridor clamping, RTT physics, and filtered city/country aggregations (P1-1)
+  const corridors: SimulatedCorridor[] = [];
+  const corridorById = new Map<string, SimulatedCorridor>();
+
+  const cityAcc = new Map<
+    string,
+    {
+      outbound: number;
+      inbound: number;
+      filteredOut: number;
+      filteredIn: number;
+      incidentCapacity: number;
+      rttWeightedSum: number;
+      rttWeight: number;
+      activePeers: number;
+      severedPeers: number;
+      hasCongested: boolean;
+      hasRerouted: boolean;
+      hasElevated: boolean;
+      mixTbps: Record<TrafficClass, number>;
+    }
+  >();
+
+  for (const hub of CITY_HUBS) {
+    cityAcc.set(hub.code, {
+      outbound: 0,
+      inbound: 0,
+      filteredOut: 0,
+      filteredIn: 0,
+      incidentCapacity: 0,
+      rttWeightedSum: 0,
+      rttWeight: 0,
+      activePeers: 0,
+      severedPeers: 0,
+      hasCongested: false,
+      hasRerouted: false,
+      hasElevated: false,
+      mixTbps: { video: 0, cloud: 0, ai: 0, realtime: 0 },
+    });
+  }
+
+  let totalGlobalTbps = 0;
+  let filteredGlobalTbps = 0;
+  let activeCorridorCount = 0;
+  let severedCorridorCount = 0;
+  let congestedCorridorCount = 0;
+  let reroutedCorridorCount = 0;
+  let globalRttWeighted = 0;
+  let globalRttWeight = 0;
+
+  const classTotalsTbps: Record<TrafficClass, number> = {
+    video: 0,
+    cloud: 0,
+    ai: 0,
+    realtime: 0,
+  };
+
+  for (const w of working) {
+    let forwardTbps = w.forwardTbps;
+    let reverseTbps = w.reverseTbps;
+    const rawTotal = forwardTbps + reverseTbps;
+    const maxRenderable = w.capacityTbps * 0.994;
+    if (!w.isSevered && w.isEraActive && rawTotal > maxRenderable && w.capacityTbps > 0) {
+      const ratio = maxRenderable / rawTotal;
+      forwardTbps *= ratio;
+      reverseTbps *= ratio;
+    }
+
+    const totalTbps = w.isSevered || !w.isEraActive ? 0 : forwardTbps + reverseTbps;
+    const utilizationPct =
+      w.isSevered || !w.isEraActive
+        ? 0
+        : Math.min(100, (totalTbps / Math.max(1, w.capacityTbps)) * 100);
+
+    const baseRtt = w.opticalDistanceKm / 100 + (w.scope === "domestic" ? 4 : 8);
+    const queuePenalty =
+      utilizationPct > 76 ? Math.pow((utilizationPct - 76) / 9, 2) * 6.5 : 0;
+    const rttMs =
+      w.isSevered || !w.isEraActive
+        ? 0
+        : Math.round(baseRtt + queuePenalty + w.rttPenaltyMs);
+
+    const status: CorridorStatus = !w.isEraActive
+      ? "normal"
+      : determineStatus(utilizationPct, w.isSevered, w.isRerouted);
+
+    const mixTbps: Record<TrafficClass, number> = {
+      video: totalTbps * w.mixShare.video,
+      cloud: totalTbps * w.mixShare.cloud,
+      ai: totalTbps * w.mixShare.ai,
+      realtime: totalTbps * w.mixShare.realtime,
+    };
+
+    const scopeMatch = scopeFilter === "all" || w.scope === scopeFilter;
+    const classMultiplier =
+      trafficFilter === "all" ? 1 : w.mixShare[trafficFilter];
+    const activeFilterMultiplier =
+      w.isEraActive && scopeMatch && w.passesProviderFilter ? classMultiplier : 0;
+
+    const filteredForwardTbps = forwardTbps * activeFilterMultiplier;
+    const filteredReverseTbps = reverseTbps * activeFilterMultiplier;
+    const filteredTbps = totalTbps * activeFilterMultiplier;
+
+    const sim: SimulatedCorridor = {
+      id: w.id,
+      from: w.from,
+      to: w.to,
+      scope: w.scope,
+      routeGroup: w.routeGroup,
+      cableNames: w.cableNames,
+      rfsYear: w.rfsYear,
+      providers: w.providers,
+      isCustomCut: w.isCustomCut,
+      isEraActive: w.isEraActive,
+      passesProviderFilter: w.passesProviderFilter,
       forwardTbps,
       reverseTbps,
       totalTbps,
       filteredForwardTbps,
       filteredReverseTbps,
       filteredTbps,
-      capacityTbps,
+      capacityTbps: w.capacityTbps,
       utilizationPct,
       rttMs,
-      distanceKm: Math.round(distKm),
-      opticalDistanceKm,
+      distanceKm: Math.round(w.distKm),
+      opticalDistanceKm: w.opticalDistanceKm,
       status,
       mixTbps,
-      mixShare,
-      rerouteNoteKo,
-      rerouteNoteEn,
+      mixShare: w.mixShare,
+      rerouteNoteKo: w.rerouteNoteKo,
+      rerouteNoteEn: w.rerouteNoteEn,
     };
 
     corridors.push(sim);
@@ -348,65 +692,73 @@ export function computeNetworkSnapshot(
     filteredGlobalTbps += filteredTbps;
     for (const k of TRAFFIC_CLASSES) classTotalsTbps[k] += mixTbps[k];
 
-    if (isSevered) {
+    if (!w.isEraActive) {
+      // Not yet in service in selected Time-Machine year
+    } else if (w.isSevered) {
       severedCorridorCount++;
     } else {
       activeCorridorCount++;
       globalRttWeighted += rttMs * totalTbps;
       globalRttWeight += totalTbps;
     }
-    if (status === "congested") congestedCorridorCount++;
-    if (status === "rerouted") reroutedCorridorCount++;
+    if (w.isEraActive && status === "congested") congestedCorridorCount++;
+    if (w.isEraActive && !w.isSevered && w.isRerouted) reroutedCorridorCount++;
 
-    const accA = cityAcc.get(def.from)!;
-    const accB = cityAcc.get(def.to)!;
+    const accA = cityAcc.get(w.from)!;
+    const accB = cityAcc.get(w.to)!;
 
     accA.outbound += forwardTbps;
     accA.inbound += reverseTbps;
-    accA.filtered += filteredTbps;
-    accA.incidentCapacity += capacityTbps;
+    accA.filteredOut += filteredForwardTbps;
+    accA.filteredIn += filteredReverseTbps;
+    if (w.isEraActive) accA.incidentCapacity += w.capacityTbps;
 
     accB.outbound += reverseTbps;
     accB.inbound += forwardTbps;
-    accB.filtered += filteredTbps;
-    accB.incidentCapacity += capacityTbps;
+    accB.filteredOut += filteredReverseTbps;
+    accB.filteredIn += filteredForwardTbps;
+    if (w.isEraActive) accB.incidentCapacity += w.capacityTbps;
 
     for (const k of TRAFFIC_CLASSES) {
       accA.mixTbps[k] += mixTbps[k];
       accB.mixTbps[k] += mixTbps[k];
     }
 
-    if (isSevered) {
-      accA.severedPeers++;
-      accB.severedPeers++;
-    } else {
-      accA.activePeers++;
-      accB.activePeers++;
-      accA.rttWeightedSum += rttMs * totalTbps;
-      accA.rttWeight += totalTbps;
-      accB.rttWeightedSum += rttMs * totalTbps;
-      accB.rttWeight += totalTbps;
-    }
+    if (w.isEraActive) {
+      if (w.isSevered) {
+        accA.severedPeers++;
+        accB.severedPeers++;
+      } else {
+        accA.activePeers++;
+        accB.activePeers++;
+        accA.rttWeightedSum += rttMs * totalTbps;
+        accA.rttWeight += totalTbps;
+        accB.rttWeightedSum += rttMs * totalTbps;
+        accB.rttWeight += totalTbps;
+      }
 
-    if (status === "congested") {
-      accA.hasCongested = true;
-      accB.hasCongested = true;
-    }
-    if (status === "rerouted") {
-      accA.hasRerouted = true;
-      accB.hasRerouted = true;
-    }
-    if (status === "elevated") {
-      accA.hasElevated = true;
-      accB.hasElevated = true;
+      if (status === "congested") {
+        accA.hasCongested = true;
+        accB.hasCongested = true;
+      }
+      if (status === "rerouted") {
+        accA.hasRerouted = true;
+        accB.hasRerouted = true;
+      }
+      if (status === "elevated") {
+        accA.hasElevated = true;
+        accB.hasElevated = true;
+      }
     }
   }
 
   const cityStats = new Map<string, SimulatedCityStats>();
-  const sumCityTraffic = Array.from(cityAcc.values()).reduce(
-    (s, a) => s + a.outbound + a.inbound,
-    0
-  );
+  let sumCityTraffic = 0;
+  let sumFilteredCityTraffic = 0;
+  for (const a of cityAcc.values()) {
+    sumCityTraffic += a.outbound + a.inbound;
+    sumFilteredCityTraffic += a.filteredOut + a.filteredIn;
+  }
 
   const countryAggMap = new Map<
     string,
@@ -420,6 +772,7 @@ export function computeNetworkSnapshot(
       topCityCode: string;
       topCityTbps: number;
       totalTbps: number;
+      filteredTbps: number;
       outboundTbps: number;
       inboundTbps: number;
       hasCongested: boolean;
@@ -428,11 +781,16 @@ export function computeNetworkSnapshot(
     }
   >();
   const countryTbpsByIso = new Map<string, number>();
+  const filteredCountryTbpsByIso = new Map<string, number>();
 
   for (const hub of CITY_HUBS) {
     const acc = cityAcc.get(hub.code)!;
     const totalTbps = acc.outbound + acc.inbound;
-    const effectiveCap = Math.max(hub.peakCapacityTbps, acc.incidentCapacity);
+    const filteredTbps = acc.filteredOut + acc.filteredIn;
+    const effectiveCap = Math.max(
+      hub.peakCapacityTbps * (maxRfsYear >= 2024 ? 1 : Math.max(0.35, eraVolumeScale * 1.1)),
+      acc.incidentCapacity
+    );
     const utilizationPct = Math.min(
       100,
       (totalTbps / Math.max(1, effectiveCap)) * 100
@@ -453,21 +811,33 @@ export function computeNetworkSnapshot(
       outboundTbps: acc.outbound,
       inboundTbps: acc.inbound,
       totalTbps,
-      filteredTbps: acc.filtered,
+      filteredOutboundTbps: acc.filteredOut,
+      filteredInboundTbps: acc.filteredIn,
+      filteredTbps,
       peakCapacityTbps: effectiveCap,
       utilizationPct,
       globalSharePct:
         sumCityTraffic > 0 ? (totalTbps / sumCityTraffic) * 100 : 0,
+      filteredSharePct:
+        sumFilteredCityTraffic > 0
+          ? (filteredTbps / sumFilteredCityTraffic) * 100
+          : 0,
       avgRttMs:
         acc.rttWeight > 0 ? Math.round(acc.rttWeightedSum / acc.rttWeight) : 0,
       activePeers: acc.activePeers,
       severedPeers: acc.severedPeers,
       status,
       mixTbps: acc.mixTbps,
+      isAnycastScrubber: ANYCAST_SCRUBBER_CODES.has(hub.code),
+      scrubbedTbps: scrubbedByCity.get(hub.code) ?? 0,
     });
 
     const iso = hub.isoNumeric.padStart(3, "0");
     countryTbpsByIso.set(iso, (countryTbpsByIso.get(iso) ?? 0) + totalTbps);
+    filteredCountryTbpsByIso.set(
+      iso,
+      (filteredCountryTbpsByIso.get(iso) ?? 0) + filteredTbps
+    );
 
     const existing = countryAggMap.get(hub.countryCode);
     if (!existing) {
@@ -479,8 +849,9 @@ export function computeNetworkSnapshot(
         flag: hub.flag,
         cityCodes: [hub.code],
         topCityCode: hub.code,
-        topCityTbps: totalTbps,
+        topCityTbps: filteredTbps,
         totalTbps,
+        filteredTbps,
         outboundTbps: acc.outbound,
         inboundTbps: acc.inbound,
         hasCongested: status === "congested" || status === "severed",
@@ -490,10 +861,11 @@ export function computeNetworkSnapshot(
     } else {
       existing.cityCodes.push(hub.code);
       existing.totalTbps += totalTbps;
+      existing.filteredTbps += filteredTbps;
       existing.outboundTbps += acc.outbound;
       existing.inboundTbps += acc.inbound;
-      if (totalTbps > existing.topCityTbps) {
-        existing.topCityTbps = totalTbps;
+      if (filteredTbps > existing.topCityTbps) {
+        existing.topCityTbps = filteredTbps;
         existing.topCityCode = hub.code;
       }
       if (status === "congested" || status === "severed") {
@@ -516,10 +888,15 @@ export function computeNetworkSnapshot(
       cityCodes: c.cityCodes,
       topCityCode: c.topCityCode,
       totalTbps: c.totalTbps,
+      filteredTbps: c.filteredTbps,
       outboundTbps: c.outboundTbps,
       inboundTbps: c.inboundTbps,
       globalSharePct:
         sumCityTraffic > 0 ? (c.totalTbps / sumCityTraffic) * 100 : 0,
+      filteredSharePct:
+        sumFilteredCityTraffic > 0
+          ? (c.filteredTbps / sumFilteredCityTraffic) * 100
+          : 0,
       status: (c.hasCongested
         ? "congested"
         : c.hasRerouted
@@ -528,12 +905,15 @@ export function computeNetworkSnapshot(
             ? "elevated"
             : "normal") as CorridorStatus,
     }))
-    .sort((a, b) => b.totalTbps - a.totalTbps);
+    .sort((a, b) => b.filteredTbps - a.filteredTbps || b.totalTbps - a.totalTbps);
 
   return {
     utcHours,
     scenario,
     trafficFilter,
+    scopeFilter,
+    providerFilter,
+    maxRfsYear,
     totalGlobalTbps,
     filteredGlobalTbps,
     activeCorridorCount,
@@ -542,22 +922,40 @@ export function computeNetworkSnapshot(
     reroutedCorridorCount,
     avgGlobalRttMs:
       globalRttWeight > 0 ? Math.round(globalRttWeighted / globalRttWeight) : 0,
+    scrubbedGlobalTbps,
+    leoOffloadTbps,
     corridors,
     corridorById,
     cityStats,
     countryTotals,
     countryTbpsByIso,
+    filteredCountryTbpsByIso,
     classTotalsTbps,
   };
 }
 
-export function computeDiurnalCurve(scenario: ScenarioId): number[] {
-  const pts: number[] = [];
+export function computeDiurnalCurve(
+  scenario: ScenarioId,
+  entity?: { cityCode?: string | null; corridorId?: string | null }
+): { global: number[]; focus: number[] | null } {
+  const globalPts: number[] = [];
+  const focusPts: number[] = [];
+  const hasFocus = Boolean(entity?.cityCode || entity?.corridorId);
+
   for (let h = 0; h < 24; h++) {
     const snap = computeNetworkSnapshot(h, scenario, "all", 0);
-    pts.push(Math.round(snap.totalGlobalTbps));
+    globalPts.push(Math.round(snap.totalGlobalTbps));
+    if (entity?.corridorId) {
+      focusPts.push(
+        Number((snap.corridorById.get(entity.corridorId)?.totalTbps ?? 0).toFixed(1))
+      );
+    } else if (entity?.cityCode) {
+      focusPts.push(
+        Number((snap.cityStats.get(entity.cityCode)?.totalTbps ?? 0).toFixed(1))
+      );
+    }
   }
-  return pts;
+  return { global: globalPts, focus: hasFocus ? focusPts : null };
 }
 
 export function getCurrentUtcHours(): number {
