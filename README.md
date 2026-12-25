@@ -2,18 +2,20 @@
 
 전 세계 **63개 주요 인터넷 거점 도시(IXP·해저케이블 육양국)**, **150개 도시 간 양방향 백본 아크**(국제 해저·장거리 124개 + 국내 도시간 간선 26개), **실제 TeleGeography 해저 광케이블 735개 노선**, **550km 상공 저궤도 위성(LEO) 레이저 통신망(48기)**, 그리고 멀티홉 경로 추적(Virtual Traceroute)·광속 패킷 레이스·지연시간 등시선(Isochrone)·수동 단선(Chaos Cut) 시뮬레이션을 **Three.js WebGL 3D 지구본** 위에서 직관적으로 시각화하는 Next.js App Router 웹 애플리케이션입니다.
 
-## 스크린샷 (Screenshots)
+## 스크린샷 및 앱 아이콘 (`screenshots/`)
 
-### 글로벌 63개 도시 네트워크 트래픽 오버뷰 (Desktop)
-![NetPulse 3D Global Overview](screenshots/01-global-overview.png)
-
-| 부산 ↔ 로스앤젤레스 양방향 백본 (PUS ↔ LAX) | 국내 도시간 간선 필터 (Domestic Only) |
+| 앱 아이콘 (`512×512`) | 스토어 대표 그래픽 (`1024×500`) |
 | :---: | :---: |
-| ![Busan to LA Bilateral Corridor](screenshots/02-pus-lax-corridor.png) | ![Domestic Backbone Scope Filter](screenshots/03-domestic-scope.png) |
+| <img src="screenshots/app-icon-512.png" alt="NetPulse 3D App Icon" width="160" /> | ![NetPulse 3D Feature Graphic](screenshots/feature-graphic.png) |
 
-| 홍해 해저 광케이블 단선 · 도시 단위 우회 (EN) | 모바일 반응형 뷰 (`390×844`) |
-| :---: | :---: |
-| ![Red Sea Cable Cut Fault Reroute](screenshots/04-red-sea-fault-reroute.png) | <img src="screenshots/05-mobile-view.png" alt="Mobile View" width="260" /> |
+### 글로벌 63개 도시 네트워크 트래픽 오버뷰 (Desktop `1440×900`)
+![NetPulse 3D Global Overview](screenshots/desktop/01-global-overview.png)
+
+| 3D 멀티홉 경로 추적 · 패킷 레이스 (Desktop) | 홍해 해저 광케이블 단선 · 우회 (Desktop) | 모바일 첫 화면 (Android `1080×1920`) |
+| :---: | :---: | :---: |
+| ![3D Traceroute & Photon Race](screenshots/desktop/03-traceroute-race.png) | ![Red Sea Cable Cut Fault Reroute](screenshots/desktop/05-red-sea-fault.png) | <img src="screenshots/mobile-play/01-home-3d.png" alt="Mobile Home 3D" width="210" /> |
+
+> 전체 스토어 규격 에셋 목록(`desktop/`, `mobile-play/`, `mobile-ios/`, `app-icon-1024.png`, `app-icon-512.png`, `feature-graphic.png`)은 [screenshots/README.md](screenshots/README.md)에서 확인할 수 있습니다.
 
 ## 주요 기능
 

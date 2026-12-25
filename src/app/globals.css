@@ -1835,6 +1835,8 @@ select {
   gap: 4px;
   font-weight: 700;
   font-size: 11.5px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .fastest-pill {
@@ -2324,5 +2326,21 @@ select {
   .search-wrap {
     width: 132px;
     min-width: 120px;
+  }
+}
+
+@media (max-width: 390px) {
+  .search-wrap {
+    width: 108px;
+    min-width: 98px;
+  }
+  .top-actions {
+    gap: 4px;
+  }
+  .timeline-controls {
+    gap: 5px;
+  }
+  .tl-clocks {
+    font-size: 10.5px;
   }
 }

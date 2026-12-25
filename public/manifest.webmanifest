@@ -1,0 +1,24 @@
+{
+  "name": "NetPulse 3D — 전 세계 63개 주요 도시 네트워크 트래픽 3D",
+  "short_name": "NetPulse 3D",
+  "description": "전 세계 63개 주요 IXP·해저케이블 육양 도시, 150개 도시간 백본 아크, 실제 해저 광케이블 735개 노선 및 LEO 위성 레이저망 3D 시각화",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#040a14",
+  "theme_color": "#040a14",
+  "lang": "ko",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}
