@@ -191,7 +191,9 @@ export function TrafficInspector({
                   ? lang === "ko"
                     ? "국내 백본"
                     : "Domestic"
-                  : `RFS ${selectedCorridor.rfsYear}`}
+                  : lang === "ko"
+                    ? `${selectedCorridor.rfsYear}년 개통`
+                    : `Est. ${selectedCorridor.rfsYear}`}
               </span>
             </div>
 
@@ -225,7 +227,7 @@ export function TrafficInspector({
                 <Wrench size={14} />
                 <span>
                   {lang === "ko"
-                    ? "수동 단선 복구 (Restore Trunk)"
+                    ? "수동 단선 복구"
                     : "Restore Severed Trunk"}
                 </span>
               </>
@@ -234,8 +236,8 @@ export function TrafficInspector({
                 <Scissors size={14} />
                 <span>
                   {lang === "ko"
-                    ? "이 백본 단선 시뮬레이션 (Chaos Cut)"
-                    : "Simulate Trunk Cut (Chaos What-If)"}
+                    ? "이 구간 단선 실험"
+                    : "Simulate Outage"}
                 </span>
               </>
             )}
@@ -337,8 +339,10 @@ export function TrafficInspector({
             </div>
             <div className="capacity-note mono">
               {lang === "ko" ? "설계 최대 용량" : "Trunk Capacity"}:{" "}
-              {formatTbps(selectedCorridor.capacityTbps)} · RFS{" "}
-              {selectedCorridor.rfsYear}
+              {formatTbps(selectedCorridor.capacityTbps)} ·{" "}
+              {lang === "ko"
+                ? `${selectedCorridor.rfsYear}년 개통`
+                : `Est. ${selectedCorridor.rfsYear}`}
             </div>
           </section>
 
@@ -771,7 +775,7 @@ export function TrafficInspector({
         <button
           id="inspector-overview-close-btn"
           type="button"
-          className="icon-btn mobile-only-btn"
+          className="icon-btn"
           onClick={onClose}
           aria-label="Close overview"
         >
@@ -813,8 +817,8 @@ export function TrafficInspector({
 
         <p className="overview-hint">
           {lang === "ko"
-            ? "63개 IXP·육양 도시와 150개 백본을 클릭해 수동 단선(Chaos Cut), 3D 경로 추적, 해저케이블 발광 경로를 실험해 보세요."
-            : "Click any of the 63 hubs or 150 trunks to trigger Chaos Cuts, 3D Traceroutes, or Subsea Cable path highlights."}
+            ? "지도에서 도시나 연결선을 클릭하면 상세 트래픽, 단선 실험, 경로 추적을 바로 확인할 수 있습니다."
+            : "Click any city hub or trunk on the globe to inspect traffic, test outages, or trace routes."}
         </p>
 
         <section className="dock-section">

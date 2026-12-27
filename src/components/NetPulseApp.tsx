@@ -15,7 +15,12 @@ import {
 } from "lucide-react";
 import { nocAudio } from "@/lib/network/audio";
 import { CITY_BY_CODE } from "@/lib/network/countries";
-import { STORY_TOURS } from "@/lib/network/metadata";
+import {
+  ISOCHRONE_BAND_META,
+  SCENARIO_META,
+  TRAFFIC_CLASS_META,
+} from "@/lib/network/i18n";
+import { HYPERSCALER_META, STORY_TOURS } from "@/lib/network/metadata";
 import {
   computeIsochroneMap,
   computeTraceroutePaths,
@@ -132,7 +137,7 @@ export function NetPulseApp() {
   const [reducedMotion, setReducedMotion] = useState<boolean>(false);
 
   const [controlsCollapsed, setControlsCollapsed] = useState<boolean>(false);
-  const [inspectorOpen, setInspectorOpen] = useState<boolean>(true);
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(false);
 
   const [focusTarget, setFocusTarget] = useState<GlobeFocusTarget | null>(null);
   const [zoomCommand, setZoomCommand] = useState<{ delta: number; nonce: number } | null>(
@@ -631,6 +636,98 @@ export function NetPulseApp() {
     flyTo(24, 118, isPortrait ? 3.85 : 2.75);
   }, [flyTo]);
 
+  const handleResetAllModes = useCallback(() => {
+    setScenario("normal");
+    setTrafficFilter("all");
+    setScopeFilter("all");
+    setProviderFilter("all");
+    setMinBandwidthTbps(0);
+    setCustomCutIds([]);
+    setTraceActive(false);
+    setIsochroneEnabled(false);
+    setTimelineMode("diurnal");
+    setMaxRfsYear(2028);
+    setHighlightedCableName(null);
+    setLayers((prev) => ({ ...prev, leo: false }));
+    setSelectedCountryCode(null);
+    setSelectedCorridorId(null);
+    setInspectorOpen(false);
+    setActiveTourId(null);
+    nocAudio.playRestoreChime();
+    const isPortrait = typeof window !== "undefined" && window.innerWidth < 700;
+    flyTo(24, 118, isPortrait ? 3.85 : 2.75);
+  }, [flyTo]);
+
+  const activeModeTags = useMemo(() => {
+    const tags: string[] = [];
+    if (scenario !== "normal") {
+      tags.push(
+        lang === "ko"
+          ? SCENARIO_META[scenario].labelKo
+          : SCENARIO_META[scenario].labelEn
+      );
+    }
+    if (customCutIds.length > 0) {
+      tags.push(
+        lang === "ko"
+          ? `수동 단선 ${customCutIds.length}개`
+          : `${customCutIds.length} manual cuts`
+      );
+    }
+    if (traceActive) {
+      tags.push(lang === "ko" ? "경로 추적" : "Traceroute");
+    }
+    if (isochroneEnabled) {
+      tags.push(lang === "ko" ? "등시선 레이더" : "Isochrone");
+    }
+    if (timelineMode === "era" && maxRfsYear < 2028) {
+      tags.push(
+        lang === "ko" ? `${maxRfsYear}년 기준` : `Up to ${maxRfsYear}`
+      );
+    }
+    if (providerFilter !== "all") {
+      tags.push(HYPERSCALER_META[providerFilter].short);
+    }
+    if (trafficFilter !== "all") {
+      tags.push(
+        lang === "ko"
+          ? TRAFFIC_CLASS_META[trafficFilter].labelKo
+          : TRAFFIC_CLASS_META[trafficFilter].labelEn
+      );
+    }
+    if (scopeFilter !== "all") {
+      tags.push(
+        scopeFilter === "domestic"
+          ? lang === "ko"
+            ? "국내"
+            : "Domestic"
+          : lang === "ko"
+            ? "국제"
+            : "International"
+      );
+    }
+    if (minBandwidthTbps > 0) {
+      tags.push(`${minBandwidthTbps}T+`);
+    }
+    if (layers.leo) {
+      tags.push(lang === "ko" ? "위성망 LEO" : "LEO Mesh");
+    }
+    return tags;
+  }, [
+    scenario,
+    customCutIds.length,
+    traceActive,
+    isochroneEnabled,
+    timelineMode,
+    maxRfsYear,
+    providerFilter,
+    trafficFilter,
+    scopeFilter,
+    minBandwidthTbps,
+    layers.leo,
+    lang,
+  ]);
+
   // P2-3 Share URL, Watermarked PNG Snapshot & CSV Export
   const handleCopyShareUrl = useCallback(() => {
     if (typeof window === "undefined") return;
@@ -797,6 +894,33 @@ export function NetPulseApp() {
         onToggleLang={() => setLang((l) => (l === "ko" ? "en" : "ko"))}
       />
 
+      {!kioskMode && activeModeTags.length > 0 && (
+        <div className="active-mode-banner" id="active-mode-banner" role="status">
+          <div className="active-mode-tags">
+            <span className="active-mode-dot" aria-hidden="true" />
+            {activeModeTags.slice(0, 3).map((tag) => (
+              <span key={tag} className="active-mode-chip">
+                {tag}
+              </span>
+            ))}
+            {activeModeTags.length > 3 && (
+              <span className="active-mode-chip is-more mono">
+                +{activeModeTags.length - 3}
+              </span>
+            )}
+          </div>
+          <button
+            id="active-mode-reset-btn"
+            type="button"
+            className="active-mode-reset-btn"
+            onClick={handleResetAllModes}
+          >
+            <RotateCcw size={11} />
+            <span>{lang === "ko" ? "초기화" : "Reset"}</span>
+          </button>
+        </div>
+      )}
+
       {!kioskMode && (
         <ControlDock
           snapshot={snapshot}
@@ -912,7 +1036,7 @@ export function NetPulseApp() {
               setSelectedCountryCode(null);
               setSelectedCorridorId(null);
               setHighlightedCableName(null);
-              if (window.innerWidth < 960) setInspectorOpen(false);
+              setInspectorOpen(false);
             }}
           />
         ) : (
@@ -928,7 +1052,7 @@ export function NetPulseApp() {
             }}
           >
             <SlidersHorizontal size={14} />
-            <span>{lang === "ko" ? "트래픽 상세" : "Inspector"}</span>
+            <span>{lang === "ko" ? "글로벌 요약" : "Overview"}</span>
           </button>
         ))}
 
@@ -1030,12 +1154,52 @@ export function NetPulseApp() {
         </button>
       )}
 
+      {/* Contextual 3D Legend Pill */}
+      {!kioskMode && !activeTour && isochroneEnabled && isochroneMap && (
+        <div className="context-legend-pill" id="context-legend-pill" aria-label="Isochrone latency legend">
+          {(["ultra", "regional", "intercontinental", "remote"] as const).map(
+            (band) => {
+              const bm = ISOCHRONE_BAND_META[band];
+              return (
+                <span key={band} className="context-legend-item">
+                  <span
+                    className="legend-dot"
+                    style={{ background: bm.color }}
+                  />
+                  <span className="mono">{bm.rangeText}</span>
+                </span>
+              );
+            }
+          )}
+        </div>
+      )}
+      {!kioskMode &&
+        !activeTour &&
+        !(isochroneEnabled && isochroneMap) &&
+        (selectedCountryCode || selectedCorridorId) && (
+          <div className="context-legend-pill" id="context-legend-pill" aria-label="Directional flow legend">
+            <span className="context-legend-item">
+              <span className="legend-dot" style={{ background: "#22d3ee" }} />
+              {lang === "ko" ? "송신 (TX)" : "Outbound TX"}
+            </span>
+            <span className="context-legend-sep">·</span>
+            <span className="context-legend-item">
+              <span className="legend-dot" style={{ background: "#fbbf24" }} />
+              {lang === "ko" ? "수신 (RX)" : "Inbound RX"}
+            </span>
+            <span className="context-legend-sep">·</span>
+            <span className="context-legend-hint">
+              {lang === "ko" ? "ESC 해제" : "ESC to clear"}
+            </span>
+          </div>
+        )}
+
       {/* Floating camera zoom & quick focus rail */}
       <div className="camera-rail" role="group" aria-label="Camera controls">
         <button
           id="camera-zoom-in-btn"
           type="button"
-          className="cam-btn"
+          className="cam-btn mobile-hide-cam"
           onClick={() => handleZoom(-0.35)}
           title={lang === "ko" ? "확대" : "Zoom in"}
           aria-label="Zoom in"
@@ -1045,7 +1209,7 @@ export function NetPulseApp() {
         <button
           id="camera-zoom-out-btn"
           type="button"
-          className="cam-btn"
+          className="cam-btn mobile-hide-cam"
           onClick={() => handleZoom(0.35)}
           title={lang === "ko" ? "축소" : "Zoom out"}
           aria-label="Zoom out"

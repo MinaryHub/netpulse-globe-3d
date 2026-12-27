@@ -10,6 +10,7 @@ import {
   Globe2,
   Link2,
   MonitorPlay,
+  MoreHorizontal,
   Radio,
   Search,
   Share2,
@@ -108,11 +109,13 @@ export function TopTelemetryBar({
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const [shareOpen, setShareOpen] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
   const [copiedToast, setCopiedToast] = useState(false);
 
   const searchWrapRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const shareWrapRef = useRef<HTMLDivElement | null>(null);
+  const toolsWrapRef = useRef<HTMLDivElement | null>(null);
 
   // Global `/` shortcut to focus unified command search + click-outside dismissal
   useEffect(() => {
@@ -135,6 +138,9 @@ export function TopTelemetryBar({
       }
       if (shareWrapRef.current && !shareWrapRef.current.contains(target)) {
         setShareOpen(false);
+      }
+      if (toolsWrapRef.current && !toolsWrapRef.current.contains(target)) {
+        setToolsOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -265,11 +271,6 @@ export function TopTelemetryBar({
 
   const displayedBw = snapshot.filteredGlobalTbps;
 
-  const displayedActiveCount = useMemo(
-    () => scopedCorridors.filter((c) => c.status !== "severed").length,
-    [scopedCorridors]
-  );
-
   const fallbackAvgRtt = snapshot.avgGlobalRttMs;
   const displayedAvgRtt = useMemo(() => {
     let wSum = 0;
@@ -290,6 +291,8 @@ export function TopTelemetryBar({
     [scopedCorridors]
   );
 
+  const hasActiveTool = liveFeedEnabled || audioEnabled || kioskMode;
+
   return (
     <header className="top-telemetry-bar" id="top-telemetry-bar">
       <div className="brand-block">
@@ -300,8 +303,8 @@ export function TopTelemetryBar({
           <h1 id="app-title">NetPulse 3D</h1>
           <p className="brand-subtitle">
             {lang === "ko"
-              ? "전 세계 63개 주요 도시 · 해저·위성망"
-              : "Global 63-City Subsea & LEO Mesh"}
+              ? "전 세계 63개 도시 · 해저·위성망"
+              : "63-City Subsea & LEO Mesh"}
           </p>
         </div>
       </div>
@@ -310,28 +313,16 @@ export function TopTelemetryBar({
         <div className="kpi-cell">
           <span className="kpi-label">
             <Activity size={12} />
-            {lang === "ko" ? "실시간 대역폭" : "Live Bandwidth"}
+            {lang === "ko" ? "실시간 대역폭" : "Live Traffic"}
           </span>
           <span className="kpi-value mono accent-cyan">
             {formatTbps(displayedBw)}
           </span>
         </div>
 
-        <div className="kpi-divider" />
+        <div className="kpi-divider kpi-desktop-only" />
 
-        <div className="kpi-cell">
-          <span className="kpi-label">
-            {lang === "ko" ? "활성 백본" : "Active Trunks"}
-          </span>
-          <span className="kpi-value mono">
-            {displayedActiveCount}
-            <span className="kpi-unit">/{scopedCorridors.length}</span>
-          </span>
-        </div>
-
-        <div className="kpi-divider" />
-
-        <div className="kpi-cell">
+        <div className="kpi-cell kpi-desktop-only">
           <span className="kpi-label">
             <Timer size={12} />
             {lang === "ko" ? "평균 지연" : "Avg RTT"}
@@ -342,9 +333,9 @@ export function TopTelemetryBar({
           </span>
         </div>
 
-        <div className="kpi-divider" />
+        <div className="kpi-divider kpi-desktop-only" />
 
-        <div className="kpi-cell">
+        <div className="kpi-cell kpi-desktop-only">
           <span className="kpi-label">
             <AlertTriangle size={12} />
             {lang === "ko" ? "혼잡·단선" : "Alerts"}
@@ -361,29 +352,6 @@ export function TopTelemetryBar({
       </div>
 
       <div className="top-actions">
-        <div className="quick-jump-row" aria-label="Quick city focus">
-          {COMPACT_QUICK_CODES.map((code) => {
-            const hub = CITY_BY_CODE.get(code);
-            if (!hub) return null;
-            const active = selectedCountryCode === code;
-            return (
-              <button
-                key={code}
-                id={`quick-jump-${code.toLowerCase()}`}
-                type="button"
-                className={`chip-btn ${active ? "is-active" : ""}`}
-                onClick={() => onSelectCountry(active ? null : code)}
-                title={`${lang === "ko" ? hub.cityKo : hub.cityEn} (${lang === "ko" ? hub.countryKo : hub.countryEn})`}
-              >
-                <span>{hub.flag}</span>
-                <span className="chip-label">
-                  {lang === "ko" ? (CHIP_SHORT_KO[code] ?? hub.cityKo) : hub.code}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-
         {/* Unified Command Search (Cities + Corridors + 735 Subsea Cables, `/` shortcut) */}
         <div className="search-wrap" ref={searchWrapRef}>
           <Search size={13} className="search-icon" aria-hidden="true" />
@@ -398,7 +366,7 @@ export function TopTelemetryBar({
             className="search-input"
             value={query}
             placeholder={
-              lang === "ko" ? "도시·케이블 (/)" : "City / Cable (/)"
+              lang === "ko" ? "도시·케이블" : "City / Cable"
             }
             onFocus={() => setOpen(true)}
             onChange={(e) => {
@@ -452,6 +420,41 @@ export function TopTelemetryBar({
               className="search-dropdown"
               role="listbox"
             >
+              {!query.trim() && (
+                <div className="search-quick-section">
+                  <div className="search-quick-label">
+                    {lang === "ko" ? "빠른 이동" : "Quick Jump"}
+                  </div>
+                  <div className="search-quick-chips">
+                    {COMPACT_QUICK_CODES.map((code) => {
+                      const hub = CITY_BY_CODE.get(code);
+                      if (!hub) return null;
+                      const active = selectedCountryCode === code;
+                      return (
+                        <button
+                          key={code}
+                          id={`quick-jump-${code.toLowerCase()}`}
+                          type="button"
+                          className={`search-quick-chip ${active ? "is-active" : ""}`}
+                          onClick={() => {
+                            onSelectCountry(active ? null : code);
+                            setOpen(false);
+                          }}
+                          title={`${lang === "ko" ? hub.cityKo : hub.cityEn} (${lang === "ko" ? hub.countryKo : hub.countryEn})`}
+                        >
+                          <span>{hub.flag}</span>
+                          <span>
+                            {lang === "ko"
+                              ? (CHIP_SHORT_KO[code] ?? hub.cityKo)
+                              : hub.code}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {searchResults.length === 0 ? (
                 <div className="search-empty">
                   {lang === "ko"
@@ -484,65 +487,100 @@ export function TopTelemetryBar({
           )}
         </div>
 
-        {/* P2-2 Hybrid Live Telemetry Feed Toggle */}
-        <button
-          id="live-feed-toggle-btn"
-          type="button"
-          className={`util-pill-btn ${liveFeedEnabled ? "is-live-feed" : ""}`}
-          onClick={onToggleLiveFeed}
-          title={
-            liveTelemetry
-              ? `PeeringDB ${liveTelemetry.globalIxpCount} IXPs · IODA ${liveTelemetry.outageAlerts.length} alerts`
-              : lang === "ko"
-                ? "외부 실시간 인터넷 관측 데이터(IODA·PeeringDB) 연동"
-                : "Toggle Hybrid Live Internet Telemetry (IODA & PeeringDB)"
-          }
-        >
-          <Radio size={12} />
-          <span className="util-pill-text">
-            {lang === "ko" ? "실시간 관측" : "Feed"}
-          </span>
-        </button>
+        {/* Consolidated Secondary Tools Popover (Live Feed, Audio, Kiosk) */}
+        <div className="tools-wrap" ref={toolsWrapRef}>
+          <button
+            id="tools-menu-btn"
+            type="button"
+            className={`top-icon-btn tools-trigger-btn ${toolsOpen || hasActiveTool ? "is-on" : ""}`}
+            onClick={() => {
+              setShareOpen(false);
+              setToolsOpen((v) => !v);
+            }}
+            aria-expanded={toolsOpen}
+            title={
+              lang === "ko"
+                ? "관측 피드 · 사운드 · 월보드 모드"
+                : "Live Feed, Audio & Wallboard Tools"
+            }
+            aria-label="More tools"
+          >
+            <MoreHorizontal size={15} />
+            {hasActiveTool && <span className="tools-active-dot" aria-hidden="true" />}
+          </button>
 
-        {/* F8 Web Audio NOC Soundscape Toggle */}
-        <button
-          id="audio-toggle-btn"
-          type="button"
-          className={`top-icon-btn ${audioEnabled ? "is-on" : ""}`}
-          onClick={onToggleAudio}
-          title={
-            lang === "ko"
-              ? "사이버네틱 NOC 사운드 피드백 (Web Audio)"
-              : "Toggle Web Audio Telemetry Sound"
-          }
-          aria-label="Toggle telemetry audio"
-        >
-          {audioEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
-        </button>
+          {toolsOpen && (
+            <div className="tools-dropdown" id="tools-dropdown-menu">
+              <button
+                id="live-feed-toggle-btn"
+                type="button"
+                className={`tools-item ${liveFeedEnabled ? "is-on" : ""}`}
+                onClick={onToggleLiveFeed}
+                title={
+                  liveTelemetry
+                    ? `PeeringDB ${liveTelemetry.globalIxpCount} IXPs · IODA ${liveTelemetry.outageAlerts.length} alerts`
+                    : undefined
+                }
+              >
+                <span className="tools-item-left">
+                  <Radio size={13} className={liveFeedEnabled ? "accent-emerald" : ""} />
+                  <span>{lang === "ko" ? "실시간 관측 피드" : "Live Telemetry Feed"}</span>
+                </span>
+                <span className={`tools-state-pill mono ${liveFeedEnabled ? "is-live" : ""}`}>
+                  {liveFeedEnabled ? "ON" : "OFF"}
+                </span>
+              </button>
 
-        {/* F6 NOC Wallboard Kiosk Mode */}
-        <button
-          id="kiosk-toggle-btn"
-          type="button"
-          className={`top-icon-btn ${kioskMode ? "is-on" : ""}`}
-          onClick={onToggleKiosk}
-          title={
-            lang === "ko"
-              ? "NOC 관제 월보드 키오스크 모드 (K)"
-              : "NOC Wallboard Kiosk Mode (K)"
-          }
-          aria-label="Toggle NOC wallboard kiosk mode"
-        >
-          <MonitorPlay size={14} />
-        </button>
+              <button
+                id="audio-toggle-btn"
+                type="button"
+                className={`tools-item ${audioEnabled ? "is-on" : ""}`}
+                onClick={onToggleAudio}
+              >
+                <span className="tools-item-left">
+                  {audioEnabled ? (
+                    <Volume2 size={13} className="accent-cyan" />
+                  ) : (
+                    <VolumeX size={13} />
+                  )}
+                  <span>{lang === "ko" ? "사운드 효과" : "Telemetry Audio"}</span>
+                </span>
+                <span className={`tools-state-pill mono ${audioEnabled ? "is-on" : ""}`}>
+                  {audioEnabled ? "ON" : "OFF"}
+                </span>
+              </button>
 
-        {/* P2-3 Share Deep-Link, PNG Snapshot & CSV Export Menu */}
+              <button
+                id="kiosk-toggle-btn"
+                type="button"
+                className={`tools-item ${kioskMode ? "is-on" : ""}`}
+                onClick={() => {
+                  setToolsOpen(false);
+                  onToggleKiosk();
+                }}
+              >
+                <span className="tools-item-left">
+                  <MonitorPlay size={13} className={kioskMode ? "accent-cyan" : ""} />
+                  <span>{lang === "ko" ? "관제 월보드 (K)" : "Wallboard Kiosk (K)"}</span>
+                </span>
+                <span className={`tools-state-pill mono ${kioskMode ? "is-on" : ""}`}>
+                  {kioskMode ? "ON" : "OFF"}
+                </span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Share Deep-Link, PNG Snapshot & CSV Export Menu */}
         <div className="share-wrap" ref={shareWrapRef}>
           <button
             id="export-menu-btn"
             type="button"
             className={`top-icon-btn ${shareOpen ? "is-on" : ""}`}
-            onClick={() => setShareOpen((v) => !v)}
+            onClick={() => {
+              setToolsOpen(false);
+              setShareOpen((v) => !v);
+            }}
             title={
               lang === "ko"
                 ? "공유 링크 · PNG 캡처 · CSV 내보내기"

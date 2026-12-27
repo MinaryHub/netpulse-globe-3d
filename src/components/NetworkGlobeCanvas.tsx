@@ -146,24 +146,24 @@ function getHeatmapColor(totalTbps: number): string {
   let b: number;
   if (norm < 0.58) {
     const t = norm / 0.58;
-    r = Math.round(12 + t * 24);
-    g = Math.round(68 + t * 116);
-    b = Math.round(112 + t * 94);
+    r = Math.round(10 + t * 16);
+    g = Math.round(54 + t * 82);
+    b = Math.round(96 + t * 74);
   } else {
     const t = (norm - 0.58) / 0.42;
-    r = Math.round(36 + t * 184);
-    g = Math.round(184 - t * 44);
-    b = Math.round(206 - t * 162);
+    r = Math.round(26 + t * 164);
+    g = Math.round(136 - t * 24);
+    b = Math.round(170 - t * 130);
   }
-  const alpha = 0.22 + norm * 0.38;
+  const alpha = 0.10 + norm * 0.19;
   return `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(2)})`;
 }
 
 function getIsochroneHeatmapColor(rttMs: number): string {
-  if (rttMs < 40) return "rgba(16, 185, 129, 0.44)";
-  if (rttMs <= 110) return "rgba(34, 211, 238, 0.36)";
-  if (rttMs <= 200) return "rgba(245, 158, 11, 0.36)";
-  return "rgba(244, 63, 94, 0.38)";
+  if (rttMs < 40) return "rgba(16, 185, 129, 0.34)";
+  if (rttMs <= 110) return "rgba(34, 211, 238, 0.26)";
+  if (rttMs <= 200) return "rgba(245, 158, 11, 0.26)";
+  return "rgba(244, 63, 94, 0.28)";
 }
 
 function getStatusColor(
@@ -1116,9 +1116,9 @@ export function NetworkGlobeCanvas({
     composer.addPass(renderPass);
     const bloomPass = new UnrealBloomPass(
       new THREE.Vector2(width, height),
-      0.28,
-      0.32,
-      0.78
+      0.24,
+      0.30,
+      0.84
     );
     composer.addPass(bloomPass);
     const outputPass = new OutputPass();
@@ -1531,7 +1531,7 @@ export function NetworkGlobeCanvas({
                 ? 0x0ea5e9
                 : 0x0369a1,
           transparent: true,
-          opacity: curProv !== "all" ? 0.65 : 0.34,
+          opacity: curProv !== "all" ? 0.62 : 0.14,
           depthWrite: false,
           blending: THREE.AdditiveBlending,
         });
@@ -1574,7 +1574,7 @@ export function NetworkGlobeCanvas({
       1
     );
 
-    const pillarBaseGeom = new THREE.CylinderGeometry(0.0046, 0.0084, 1.0, 8, 1, false);
+    const pillarBaseGeom = new THREE.CylinderGeometry(0.0036, 0.0066, 1.0, 8, 1, false);
     pillarBaseGeom.translate(0, 0.5, 0);
     pillarBaseGeom.setAttribute("aInstanceColor", pillarColorAttr);
     pillarBaseGeom.setAttribute("aIntensity", pillarIntensityAttr);
@@ -2291,7 +2291,7 @@ export function NetworkGlobeCanvas({
         const st = snap.cityStats.get(hub.code);
         const displayVolume = st?.filteredTbps ?? 0;
         const heightScale =
-          0.02 + Math.sqrt(Math.max(0, displayVolume) / 480) * 0.25;
+          0.014 + Math.sqrt(Math.max(0, displayVolume) / 480) * 0.155;
         const isDdosTarget =
           curScenario === "ddos_attack" && hub.code === curDdosTarget;
         const isScrubberActive =
@@ -2470,8 +2470,9 @@ export function NetworkGlobeCanvas({
 
         const baseRadius = isSevered
           ? 0.0019
-          : (0.00078 + Math.sqrt(Math.max(0.5, cor.filteredTbps) / 150) * 0.004) *
-            (isHighlighted ? 1.38 : 1.0);
+          : (0.00052 +
+              Math.pow(Math.max(0.5, cor.filteredTbps) / 150, 0.72) * 0.0044) *
+            (isHighlighted ? 1.42 : 1.0);
 
         if (isHighlighted && selCountry && !curTrace) {
           const fromIsSelected = cor.from === selCountry;
@@ -2538,17 +2539,18 @@ export function NetworkGlobeCanvas({
             (cor.status === "congested" ? 0.35 : 0);
         const opacity = focusMode
           ? isHighlighted
-            ? 0.78
+            ? 0.82
             : isSevered
               ? 0.42
-              : 0.055
+              : 0.045
           : isSevered
             ? 0.84
             : cor.status === "congested" || cor.status === "rerouted"
               ? 0.68
               : cor.scope === "domestic"
-                ? 0.42
-                : 0.36 + Math.min(0.24, cor.filteredTbps / 150);
+                ? 0.22
+                : 0.14 +
+                  Math.pow(Math.min(1, cor.filteredTbps / 135), 0.75) * 0.44;
 
         if (
           Math.abs(opacity - arc.lastOpacity) > 0.005 ||
@@ -2571,14 +2573,14 @@ export function NetworkGlobeCanvas({
 
         if (isSevered || (!isHighlighted && focusMode)) continue;
 
-        const maxCountPerLane = isHighlighted ? 16 : 8;
+        const maxCountPerLane = isHighlighted ? 14 : 6;
         const fwdCount = Math.min(
           maxCountPerLane,
           Math.max(
             1,
             Math.round(
               Math.sqrt(Math.max(0.1, cor.filteredForwardTbps)) *
-                (isHighlighted ? 2.2 : 1.15)
+                (isHighlighted ? 2.0 : 0.9)
             )
           )
         );
@@ -2588,7 +2590,7 @@ export function NetworkGlobeCanvas({
             1,
             Math.round(
               Math.sqrt(Math.max(0.1, cor.filteredReverseTbps)) *
-                (isHighlighted ? 2.2 : 1.15)
+                (isHighlighted ? 2.0 : 0.9)
             )
           )
         );
@@ -2599,7 +2601,7 @@ export function NetworkGlobeCanvas({
             Math.min(0.32, 22 / Math.max(28, cor.rttMs)) +
             (cor.status === "congested" ? 0.14 : 0));
         const sizeBase =
-          0.056 + Math.min(0.068, Math.sqrt(cor.filteredTbps) * 0.0075);
+          0.046 + Math.min(0.056, Math.sqrt(cor.filteredTbps) * 0.0062);
 
         const isDdosInboundFwd =
           curScenario === "ddos_attack" &&

@@ -82,14 +82,14 @@ export const SCENARIO_META: Record<
   ddos_attack: {
     id: "ddos_attack",
     btnId: "scenario-ddos-btn",
-    labelKo: "DDoS 공격 · Anycast",
+    labelKo: "DDoS 공격 · 분산 방어",
     labelEn: "DDoS & Anycast",
-    descKo: "다권역 공격 파동 & 스크러빙 방어",
+    descKo: "다권역 공격 파동 및 분산 방어",
     descEn: "Volumetric DDoS wave & scrubbing",
     alertKo:
-      "다권역 봇넷 볼륨메트릭 DDoS 공격 파동 감지 — Anycast 분산 스크러빙 방어를 켜면 전 세계 16개 Tier-1 거점에서 공격 트래픽을 근접 흡수·차단합니다.",
+      "다권역 대규모 DDoS 공격이 감지되었습니다. 분산 방어(Anycast)를 켜면 전 세계 16개 주요 거점에서 공격 트래픽을 흡수·차단합니다.",
     alertEn:
-      "Multi-region volumetric DDoS wave detected — Enable Anycast Distributed Scrubbing to absorb attack bursts across 16 Tier-1 scrubbing hubs.",
+      "Multi-region volumetric DDoS wave detected — Enable Anycast Distributed Shield to absorb attack bursts across 16 Tier-1 hubs.",
     severity: "critical",
   },
 };

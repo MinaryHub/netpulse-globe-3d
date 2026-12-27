@@ -169,14 +169,14 @@ export function TimelineBar({
               <span>
                 <strong>UTC</strong> {formatClock(utcHours)}
               </span>
-              <span className="clock-sep">·</span>
-              <span className="clock-kst">
+              <span className="clock-sep clock-desktop-only">·</span>
+              <span className="clock-kst clock-desktop-only">
                 <strong>KST</strong> {formatClock(kstHours)}
               </span>
               {selectedHub && selectedLocalHours !== null && selectedHub.utcOffset !== 9 && (
                 <>
-                  <span className="clock-sep">·</span>
-                  <span className="accent-amber">
+                  <span className="clock-sep clock-desktop-only">·</span>
+                  <span className="accent-amber clock-desktop-only">
                     <strong>{selectedHub.code}</strong>{" "}
                     {formatClock(selectedLocalHours)}
                   </span>
@@ -187,10 +187,14 @@ export function TimelineBar({
         ) : (
           <div className="tl-clocks mono">
             <span className="era-year-badge accent-amber">
-              <strong>RFS ≤ {maxRfsYear}</strong>
+              <strong>
+                {lang === "ko"
+                  ? `개통 ~${maxRfsYear}년`
+                  : `Up to ${maxRfsYear}`}
+              </strong>
             </span>
-            <span className="clock-sep">·</span>
-            <span className="clock-kst">
+            <span className="clock-sep clock-desktop-only">·</span>
+            <span className="clock-kst clock-desktop-only">
               {lang === "ko"
                 ? `백본 ${activeCorridorCount}/150 · 해저망 ${activeSubseaCableCount}/${cables.length || 735}`
                 : `${activeCorridorCount}/150 Trunks · ${activeSubseaCableCount} Cables`}

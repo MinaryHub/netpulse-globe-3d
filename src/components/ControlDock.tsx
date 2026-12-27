@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   Cable,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Compass,
@@ -163,6 +164,18 @@ export function ControlDock({
   const [rankMode, setRankMode] = useState<"corridors" | "cities" | "countries">(
     "corridors"
   );
+  const [advancedFiltersOpen, setAdvancedFiltersOpen] = useState(false);
+  const [layersOpen, setLayersOpen] = useState(false);
+
+  const activeAdvancedFilterCount =
+    (scopeFilter !== "all" ? 1 : 0) +
+    (providerFilter !== "all" ? 1 : 0) +
+    (minBandwidthTbps > 0 ? 1 : 0);
+
+  const enabledLayerCount = useMemo(
+    () => Object.values(layers).filter(Boolean).length,
+    [layers]
+  );
 
   const sortedCityOptions = useMemo(() => {
     return [...CITY_HUBS].sort((a, b) =>
@@ -277,8 +290,8 @@ export function ControlDock({
             <AlertTriangle size={13} className="accent-coral" />
             <span>
               {lang === "ko"
-                ? `수동 Chaos 단선 ${customCutCount}개 적용 중`
-                : `${customCutCount} Manual Chaos Cut(s) Active`}
+                ? `수동 단선 ${customCutCount}개 적용 중`
+                : `${customCutCount} Manual Cut(s) Active`}
             </span>
           </div>
           <button
@@ -361,8 +374,8 @@ export function ControlDock({
                     <ShieldCheck size={14} />
                     <span>
                       {lang === "ko"
-                        ? "Anycast 분산 스크러빙 방어"
-                        : "Anycast Scrubbing Shield"}
+                        ? "분산 방어 (Anycast)"
+                        : "Anycast Shield"}
                     </span>
                   </span>
                   <span className="mono anycast-state">
@@ -396,93 +409,10 @@ export function ControlDock({
             )}
           </section>
 
-          {/* Corridor Scope Filter */}
-          <section className="dock-section">
-            <h2 className="section-heading">
-              <span>{lang === "ko" ? "노선 범위 필터" : "Corridor Scope"}</span>
-            </h2>
-            <div className="filter-pills">
-              {SCOPE_LIST.map((s) => {
-                const active = scopeFilter === s;
-                const label =
-                  s === "all"
-                    ? lang === "ko"
-                      ? "전체 (150)"
-                      : "All (150)"
-                    : s === "international"
-                      ? lang === "ko"
-                        ? "국제 해저·장거리"
-                        : "International"
-                      : lang === "ko"
-                        ? "국내 도시간"
-                        : "Domestic";
-                return (
-                  <button
-                    key={s}
-                    id={`scope-filter-${s}`}
-                    type="button"
-                    className={`filter-pill ${active ? "is-active" : ""}`}
-                    onClick={() => onChangeScopeFilter(s)}
-                  >
-                    {s !== "all" && (
-                      <span
-                        className="pill-color-dot"
-                        style={{
-                          backgroundColor:
-                            s === "domestic" ? "#14b8a6" : "#0ea5e9",
-                        }}
-                      />
-                    )}
-                    <span>{label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* F4: Hyperscaler Cloud & Subsea Consortium Filter */}
-          <section className="dock-section">
-            <h2 className="section-heading">
-              <span>
-                {lang === "ko"
-                  ? "빅테크 · 클라우드 해저망 (F4)"
-                  : "Hyperscaler Subsea Mesh"}
-              </span>
-            </h2>
-            <div className="filter-pills">
-              {PROVIDER_LIST.map((p) => {
-                const active = providerFilter === p;
-                const dotColor =
-                  p === "all" ? "#e2e8f0" : HYPERSCALER_META[p].color;
-                const label =
-                  p === "all"
-                    ? lang === "ko"
-                      ? "전체 사업자"
-                      : "All Owners"
-                    : HYPERSCALER_META[p].short;
-                return (
-                  <button
-                    key={p}
-                    id={`provider-filter-${p}`}
-                    type="button"
-                    className={`filter-pill ${active ? "is-active" : ""}`}
-                    onClick={() => onChangeProviderFilter(p)}
-                  >
-                    <span
-                      className="pill-color-dot"
-                      style={{ backgroundColor: dotColor }}
-                    />
-                    <span>{label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-
           {/* Traffic Class Filter */}
           <section className="dock-section">
             <h2 className="section-heading">
-              <span>{lang === "ko" ? "트래픽 유형 필터" : "Traffic Class Filter"}</span>
+              <span>{lang === "ko" ? "트래픽 유형" : "Traffic Class"}</span>
             </h2>
             <div className="filter-pills">
               {FILTER_LIST.map((f) => {
@@ -516,119 +446,251 @@ export function ControlDock({
             </div>
           </section>
 
-          {/* Min Bandwidth Threshold */}
-          <section className="dock-section">
-            <div className="slider-label-row">
-              <label htmlFor="min-bw-slider" className="section-heading">
-                {lang === "ko" ? "최소 표시 대역폭" : "Min Corridor Volume"}
-              </label>
-              <span className="mono slider-readout">
-                {minBandwidthTbps === 0
-                  ? lang === "ko"
-                    ? "전체"
-                    : "All"
-                  : `${minBandwidthTbps} Tbps+`}
+          {/* Accordion 1: Advanced Filters (Scope, Hyperscaler, Min Bandwidth) */}
+          <section className="dock-section dock-accordion">
+            <button
+              id="accordion-advanced-filters"
+              type="button"
+              className="dock-accordion-btn"
+              aria-expanded={advancedFiltersOpen}
+              onClick={() => setAdvancedFiltersOpen((v) => !v)}
+            >
+              <span className="dock-accordion-title">
+                <Sliders size={12} />
+                <span>{lang === "ko" ? "세부 필터" : "Advanced Filters"}</span>
+                {activeAdvancedFilterCount > 0 && (
+                  <span className="dock-accordion-badge mono">
+                    {activeAdvancedFilterCount}
+                  </span>
+                )}
               </span>
-            </div>
-            <input
-              id="min-bw-slider"
-              type="range"
-              className="range-input"
-              min={0}
-              max={60}
-              step={2}
-              value={minBandwidthTbps}
-              onChange={(e) => onChangeMinBandwidth(Number(e.target.value))}
-            />
+              <ChevronDown
+                size={14}
+                className={`dock-accordion-chevron ${advancedFiltersOpen ? "is-open" : ""}`}
+              />
+            </button>
+
+            {advancedFiltersOpen && (
+              <div className="dock-accordion-body">
+                {/* Corridor Scope Filter */}
+                <div className="dock-sub-block">
+                  <h3 className="section-heading">
+                    <span>{lang === "ko" ? "노선 범위" : "Corridor Scope"}</span>
+                  </h3>
+                  <div className="filter-pills">
+                    {SCOPE_LIST.map((s) => {
+                      const active = scopeFilter === s;
+                      const label =
+                        s === "all"
+                          ? lang === "ko"
+                            ? "전체 (150)"
+                            : "All (150)"
+                          : s === "international"
+                            ? lang === "ko"
+                              ? "국제 해저·장거리"
+                              : "International"
+                            : lang === "ko"
+                              ? "국내 도시간"
+                              : "Domestic";
+                      return (
+                        <button
+                          key={s}
+                          id={`scope-filter-${s}`}
+                          type="button"
+                          className={`filter-pill ${active ? "is-active" : ""}`}
+                          onClick={() => onChangeScopeFilter(s)}
+                        >
+                          {s !== "all" && (
+                            <span
+                              className="pill-color-dot"
+                              style={{
+                                backgroundColor:
+                                  s === "domestic" ? "#14b8a6" : "#0ea5e9",
+                              }}
+                            />
+                          )}
+                          <span>{label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Hyperscaler Cloud & Subsea Consortium Filter */}
+                <div className="dock-sub-block">
+                  <h3 className="section-heading">
+                    <span>
+                      {lang === "ko"
+                        ? "빅테크 · 클라우드 해저망"
+                        : "Hyperscaler Subsea Mesh"}
+                    </span>
+                  </h3>
+                  <div className="filter-pills">
+                    {PROVIDER_LIST.map((p) => {
+                      const active = providerFilter === p;
+                      const dotColor =
+                        p === "all" ? "#e2e8f0" : HYPERSCALER_META[p].color;
+                      const label =
+                        p === "all"
+                          ? lang === "ko"
+                            ? "전체 사업자"
+                            : "All Owners"
+                          : HYPERSCALER_META[p].short;
+                      return (
+                        <button
+                          key={p}
+                          id={`provider-filter-${p}`}
+                          type="button"
+                          className={`filter-pill ${active ? "is-active" : ""}`}
+                          onClick={() => onChangeProviderFilter(p)}
+                        >
+                          <span
+                            className="pill-color-dot"
+                            style={{ backgroundColor: dotColor }}
+                          />
+                          <span>{label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Min Bandwidth Threshold */}
+                <div className="dock-sub-block">
+                  <div className="slider-label-row">
+                    <label htmlFor="min-bw-slider" className="section-heading">
+                      {lang === "ko" ? "최소 표시 대역폭" : "Min Corridor Volume"}
+                    </label>
+                    <span className="mono slider-readout">
+                      {minBandwidthTbps === 0
+                        ? lang === "ko"
+                          ? "전체"
+                          : "All"
+                        : `${minBandwidthTbps} Tbps+`}
+                    </span>
+                  </div>
+                  <input
+                    id="min-bw-slider"
+                    type="range"
+                    className="range-input"
+                    min={0}
+                    max={60}
+                    step={2}
+                    value={minBandwidthTbps}
+                    onChange={(e) => onChangeMinBandwidth(Number(e.target.value))}
+                  />
+                </div>
+              </div>
+            )}
           </section>
 
-          {/* 3D Layers */}
-          <section className="dock-section">
-            <h2 className="section-heading">
-              <Layers size={12} />
-              <span>{lang === "ko" ? "3D 시각화 레이어" : "3D Globe Layers"}</span>
-            </h2>
-            <div className="layer-toggle-list">
-              {(
-                [
-                  {
-                    key: "arcs",
-                    id: "layer-arcs-toggle",
-                    ko: "3D 트래픽 아크 · 혜성",
-                    en: "3D Arcs & Comet Streams",
-                  },
-                  {
-                    key: "pillars",
-                    id: "layer-pillars-toggle",
-                    ko: "도시 총량 3D 비콘 기둥",
-                    en: "City Beacon Pillars",
-                  },
-                  {
-                    key: "cables",
-                    id: "layer-cables-toggle",
-                    ko: "실제 해저 광케이블 (735)",
-                    en: "Submarine Fiber Cables (735)",
-                    icon: "cable",
-                  },
-                  {
-                    key: "leo",
-                    id: "layer-leo-toggle",
-                    ko: "저궤도 위성 레이저망 (LEO 48기)",
-                    en: "LEO Space Laser Mesh (48)",
-                    icon: "leo",
-                  },
-                  {
-                    key: "heatmap",
-                    id: "layer-heatmap-toggle",
-                    ko: "국가/등시선 표면 히트맵",
-                    en: "Surface Choropleth Heatmap",
-                  },
-                  {
-                    key: "dayNight",
-                    id: "layer-daynight-toggle",
-                    ko: "실시간 태양 주·야간 경계",
-                    en: "Solar Day / Night Shading",
-                  },
-                  {
-                    key: "bloom",
-                    id: "layer-bloom-toggle",
-                    ko: "시네마틱 글로우 (Bloom)",
-                    en: "Cinematic Glow (Bloom)",
-                  },
-                  {
-                    key: "autoRotate",
-                    id: "layer-autorotate-toggle",
-                    ko: "지구본 자동 회전",
-                    en: "Auto-Rotate Globe",
-                  },
-                ] as const
-              ).map((item) => {
-                const checked = layers[item.key];
-                return (
-                  <button
-                    key={item.key}
-                    id={item.id}
-                    type="button"
-                    role="switch"
-                    aria-checked={checked}
-                    className={`layer-row ${checked ? "is-on" : ""}`}
-                    onClick={() => onToggleLayer(item.key)}
-                  >
-                    <span className="layer-row-label">
-                      {"icon" in item && item.icon === "cable" ? (
-                        <Cable size={13} />
-                      ) : "icon" in item && item.icon === "leo" ? (
-                        <Satellite size={13} />
-                      ) : null}
-                      {lang === "ko" ? item.ko : item.en}
-                    </span>
-                    <span className="toggle-switch">
-                      <span className="toggle-knob" />
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+          {/* Accordion 2: 3D Globe Layers */}
+          <section className="dock-section dock-accordion">
+            <button
+              id="accordion-layers"
+              type="button"
+              className="dock-accordion-btn"
+              aria-expanded={layersOpen}
+              onClick={() => setLayersOpen((v) => !v)}
+            >
+              <span className="dock-accordion-title">
+                <Layers size={12} />
+                <span>{lang === "ko" ? "3D 표시 레이어" : "3D Globe Layers"}</span>
+                <span className="dock-accordion-badge is-subtle mono">
+                  {enabledLayerCount}/8
+                </span>
+              </span>
+              <ChevronDown
+                size={14}
+                className={`dock-accordion-chevron ${layersOpen ? "is-open" : ""}`}
+              />
+            </button>
+
+            {layersOpen && (
+              <div className="dock-accordion-body">
+                <div className="layer-toggle-list">
+                  {(
+                    [
+                      {
+                        key: "arcs",
+                        id: "layer-arcs-toggle",
+                        ko: "트래픽 연결선 · 패킷",
+                        en: "Traffic Arcs & Packets",
+                      },
+                      {
+                        key: "pillars",
+                        id: "layer-pillars-toggle",
+                        ko: "도시 총량 기둥",
+                        en: "City Volume Pillars",
+                      },
+                      {
+                        key: "cables",
+                        id: "layer-cables-toggle",
+                        ko: "해저 광케이블 (735)",
+                        en: "Submarine Cables (735)",
+                        icon: "cable",
+                      },
+                      {
+                        key: "leo",
+                        id: "layer-leo-toggle",
+                        ko: "저궤도 위성망 (48기)",
+                        en: "LEO Satellite Mesh (48)",
+                        icon: "leo",
+                      },
+                      {
+                        key: "heatmap",
+                        id: "layer-heatmap-toggle",
+                        ko: "국가/등시선 히트맵",
+                        en: "Surface Heatmap",
+                      },
+                      {
+                        key: "dayNight",
+                        id: "layer-daynight-toggle",
+                        ko: "태양 주·야간 경계",
+                        en: "Solar Day / Night",
+                      },
+                      {
+                        key: "bloom",
+                        id: "layer-bloom-toggle",
+                        ko: "발광 효과 (Bloom)",
+                        en: "Glow Effect (Bloom)",
+                      },
+                      {
+                        key: "autoRotate",
+                        id: "layer-autorotate-toggle",
+                        ko: "지구본 자동 회전",
+                        en: "Auto-Rotate Globe",
+                      },
+                    ] as const
+                  ).map((item) => {
+                    const checked = layers[item.key];
+                    return (
+                      <button
+                        key={item.key}
+                        id={item.id}
+                        type="button"
+                        role="switch"
+                        aria-checked={checked}
+                        className={`layer-row ${checked ? "is-on" : ""}`}
+                        onClick={() => onToggleLayer(item.key)}
+                      >
+                        <span className="layer-row-label">
+                          {"icon" in item && item.icon === "cable" ? (
+                            <Cable size={13} />
+                          ) : "icon" in item && item.icon === "leo" ? (
+                            <Satellite size={13} />
+                          ) : null}
+                          {lang === "ko" ? item.ko : item.en}
+                        </span>
+                        <span className="toggle-switch">
+                          <span className="toggle-knob" />
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </section>
         </div>
       )}
@@ -761,15 +823,21 @@ export function ControlDock({
                       </div>
                       <div className="trace-hops mono">
                         {p.isOrbital
-                          ? `${tracerouteResult.sourceCode} ⇢ 550km Vacuum ISL ⇢ ${tracerouteResult.destCode}`
+                          ? lang === "ko"
+                            ? `${tracerouteResult.sourceCode} ⇢ 550km 위성 레이저 ⇢ ${tracerouteResult.destCode}`
+                            : `${tracerouteResult.sourceCode} ⇢ 550km LEO Laser ⇢ ${tracerouteResult.destCode}`
                           : p.cityCodes.join(" → ")}
                       </div>
                       <div className="trace-meta mono">
                         <span>{p.totalDistanceKm.toLocaleString()} km</span>
                         <span>
                           {p.isOrbital
-                            ? "c = 300,000 km/s"
-                            : `Max ${p.bottleneckUtilPct}% load`}
+                            ? lang === "ko"
+                              ? "우주 광속 직결"
+                              : "Vacuum laser speed"
+                            : lang === "ko"
+                              ? `최대 혼잡 ${p.bottleneckUtilPct}%`
+                              : `Peak ${p.bottleneckUtilPct}% load`}
                         </span>
                       </div>
                     </div>
@@ -779,14 +847,14 @@ export function ControlDock({
             )}
           </section>
 
-          {/* F3: Ping Isochrone Reachability Radar */}
+          {/* Ping Isochrone Reachability Radar */}
           <section className="dock-section lab-card">
             <div className="lab-card-header">
               <h2 className="section-heading">
                 <Radar size={13} className="accent-emerald" />
                 <span>
                   {lang === "ko"
-                    ? "지연시간 등시선 레이더 (F3)"
+                    ? "지연시간 등시선 레이더"
                     : "Ping Isochrone Radar"}
                 </span>
               </h2>
@@ -846,13 +914,13 @@ export function ControlDock({
             )}
           </section>
 
-          {/* F6: Guided Story Briefing Tours */}
+          {/* Guided Story Briefing Tours */}
           <section className="dock-section lab-card">
             <h2 className="section-heading">
               <Play size={12} className="accent-amber" />
               <span>
                 {lang === "ko"
-                  ? "시네마틱 브리핑 투어 (F6)"
+                  ? "가이드 브리핑 투어"
                   : "Guided Story Tours"}
               </span>
             </h2>
@@ -960,7 +1028,10 @@ export function ControlDock({
                               ? "국제"
                               : "INTL"}
                         </span>{" "}
-                        {Math.round(cor.utilizationPct)}% · RFS {cor.rfsYear}
+                        {Math.round(cor.utilizationPct)}% ·{" "}
+                        {lang === "ko"
+                          ? `${cor.rfsYear}년 개통`
+                          : `Est. ${cor.rfsYear}`}
                       </span>
                       <span>
                         {cor.status === "severed"
