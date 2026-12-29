@@ -2833,3 +2833,60 @@ select {
     min-width: 82px;
   }
 }
+
+/* === Per-Corridor Traffic Volume Badges & Thickness Legend === */
+.globe-corridor-badge {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1.5px 6px;
+  border-radius: 999px;
+  background: rgba(5, 12, 24, 0.84);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  backdrop-filter: blur(6px);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  cursor: pointer;
+  z-index: 6;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.42);
+  transition: transform 0.14s ease, border-color 0.14s ease, background-color 0.14s ease;
+  will-change: transform;
+}
+
+.globe-corridor-badge:hover {
+  background: rgba(10, 24, 44, 0.96);
+  z-index: 14;
+}
+
+.globe-corridor-badge.is-heavy {
+  background: rgba(12, 20, 32, 0.92);
+  font-size: 10px;
+  padding: 2px 7px;
+  z-index: 7;
+}
+
+.globe-corridor-badge.is-selected {
+  background: rgba(18, 30, 48, 0.98);
+  z-index: 16;
+  box-shadow: 0 0 14px rgba(34, 211, 238, 0.35);
+}
+
+.cor-badge-line {
+  display: inline-block;
+  width: 9px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.legend-line {
+  display: inline-block;
+  width: 14px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}

@@ -166,16 +166,29 @@ function getIsochroneHeatmapColor(rttMs: number): string {
   return "rgba(244, 63, 94, 0.28)";
 }
 
-function getStatusColor(
-  status: string,
-  utilizationPct: number,
-  out: THREE.Color
-): THREE.Color {
-  if (status === "severed") return out.setHex(0xf43f5e);
-  if (status === "congested" || utilizationPct >= 86) return out.setHex(0xf43f5e);
-  if (status === "rerouted") return out.setHex(0xf59e0b);
-  if (status === "elevated" || utilizationPct >= 70) return out.setHex(0x22d3ee);
-  return out.setHex(0x0ea5e9);
+const VOL_COL_BLUE = new THREE.Color(0x3b82f6);
+const VOL_COL_CYAN = new THREE.Color(0x22d3ee);
+const VOL_COL_EMERALD = new THREE.Color(0x34d399);
+const VOL_COL_GOLD = new THREE.Color(0xfde047);
+
+function getVolumeHex(tbps: number): string {
+  if (tbps >= 80) return "#fde047";
+  if (tbps >= 50) return "#34d399";
+  if (tbps >= 20) return "#22d3ee";
+  return "#3b82f6";
+}
+
+function getVolumeColor(tbps: number, out: THREE.Color): THREE.Color {
+  if (tbps <= 20) {
+    const t = Math.max(0, Math.min(1, tbps / 20));
+    return out.copy(VOL_COL_BLUE).lerp(VOL_COL_CYAN, t * 0.85);
+  }
+  if (tbps <= 50) {
+    const t = (tbps - 20) / 30;
+    return out.copy(VOL_COL_CYAN).lerp(VOL_COL_EMERALD, t);
+  }
+  const t = Math.min(1, (tbps - 50) / 45);
+  return out.copy(VOL_COL_EMERALD).lerp(VOL_COL_GOLD, t);
 }
 
 interface ProjectedLabel {
@@ -191,6 +204,17 @@ interface ProjectedLabel {
   isPeer: boolean;
   isHovered: boolean;
   rank: number;
+}
+
+interface ProjectedCorridorLabel {
+  id: string;
+  tbpsText: string;
+  color: string;
+  lineHeight: number;
+  x: number;
+  y: number;
+  isHeavy: boolean;
+  isSelected: boolean;
 }
 
 type HoverTooltipState =
@@ -988,6 +1012,9 @@ export function NetworkGlobeCanvas({
 }: NetworkGlobeCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [labels, setLabels] = useState<ProjectedLabel[]>([]);
+  const [corridorLabels, setCorridorLabels] = useState<ProjectedCorridorLabel[]>(
+    []
+  );
   const [hoverTip, setHoverTip] = useState<HoverTooltipState | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
 
@@ -1531,7 +1558,7 @@ export function NetworkGlobeCanvas({
                 ? 0x0ea5e9
                 : 0x0369a1,
           transparent: true,
-          opacity: curProv !== "all" ? 0.62 : 0.14,
+          opacity: curProv !== "all" ? 0.62 : 0.08,
           depthWrite: false,
           blending: THREE.AdditiveBlending,
         });
@@ -1881,7 +1908,7 @@ export function NetworkGlobeCanvas({
           }
 
           float viewAlign = abs(dot(normalize(vWorldNormal), normalize(vViewDir)));
-          float core = pow(viewAlign, 1.5);
+          float core = pow(viewAlign, 0.85);
           float freq = pattern > 1.5 ? 9.0 : (pattern > 0.5 ? 7.0 : 5.0);
           float wFwd = pow(max(0.0, sin((vT * freq - uTime * uPulseSpeed + uPhase) * 3.14159)), 10.0);
           float wRev = pow(max(0.0, sin((vT * freq + uTime * uPulseSpeed * 0.85 + uPhase) * 3.14159)), 10.0);
@@ -1892,10 +1919,10 @@ export function NetworkGlobeCanvas({
             wFwd = max(wFwd, wSecond * 0.85);
           }
 
-          float energy = 0.52 + 0.34 * core + 0.42 * (wFwd + wRev);
-          vec3 col = mix(vColor, vec3(1.0), core * 0.14 + (wFwd + wRev) * 0.22);
+          float energy = 0.50 + 0.30 * core + 0.38 * (wFwd + wRev);
+          vec3 col = mix(vColor, vec3(1.0), core * 0.10 + (wFwd + wRev) * 0.24);
           float endFade = smoothstep(0.0, 0.06, vT) * smoothstep(1.0, 0.94, vT);
-          gl_FragColor = vec4(col * energy, uOpacity * (0.28 + 0.72 * core) * (0.35 + 0.65 * endFade));
+          gl_FragColor = vec4(col * energy, uOpacity * (0.52 + 0.48 * core) * (0.40 + 0.60 * endFade));
         }
       `,
     });
@@ -2468,11 +2495,13 @@ export function NetworkGlobeCanvas({
           traceCorridorSet.has(cor.id) ||
           (selCorridor === null && curTrace === null && isConnectedToSelCountry);
 
+        const volNorm = Math.min(
+          1,
+          Math.pow(Math.max(0, cor.filteredTbps) / 125, 0.82)
+        );
         const baseRadius = isSevered
-          ? 0.0019
-          : (0.00052 +
-              Math.pow(Math.max(0.5, cor.filteredTbps) / 150, 0.72) * 0.0044) *
-            (isHighlighted ? 1.42 : 1.0);
+          ? 0.0024
+          : (0.00085 + volNorm * 0.0088) * (isHighlighted ? 1.24 : 1.0);
 
         if (isHighlighted && selCountry && !curTrace) {
           const fromIsSelected = cor.from === selCountry;
@@ -2486,11 +2515,18 @@ export function NetworkGlobeCanvas({
         } else if (curProv !== "all") {
           tmpColorA.set(HYPERSCALER_META[curProv].color);
           tmpColorB.copy(tmpColorA);
-        } else if (cor.scope === "domestic" && cor.status === "normal") {
-          tmpColorA.setHex(0x14b8a6);
+        } else if (
+          cor.status === "severed" ||
+          cor.status === "congested" ||
+          cor.utilizationPct >= 88
+        ) {
+          tmpColorA.setHex(0xf43f5e);
+          tmpColorB.copy(tmpColorA);
+        } else if (cor.status === "rerouted") {
+          tmpColorA.setHex(0xf59e0b);
           tmpColorB.copy(tmpColorA);
         } else {
-          getStatusColor(cor.status, cor.utilizationPct, tmpColorA);
+          getVolumeColor(cor.filteredTbps, tmpColorA);
           tmpColorB.copy(tmpColorA);
         }
 
@@ -2539,18 +2575,15 @@ export function NetworkGlobeCanvas({
             (cor.status === "congested" ? 0.35 : 0);
         const opacity = focusMode
           ? isHighlighted
-            ? 0.82
+            ? 0.86
             : isSevered
               ? 0.42
-              : 0.045
+              : 0.04
           : isSevered
-            ? 0.84
+            ? 0.88
             : cor.status === "congested" || cor.status === "rerouted"
-              ? 0.68
-              : cor.scope === "domestic"
-                ? 0.22
-                : 0.14 +
-                  Math.pow(Math.min(1, cor.filteredTbps / 135), 0.75) * 0.44;
+              ? 0.76
+              : 0.22 + volNorm * 0.56;
 
         if (
           Math.abs(opacity - arc.lastOpacity) > 0.005 ||
@@ -2573,7 +2606,9 @@ export function NetworkGlobeCanvas({
 
         if (isSevered || (!isHighlighted && focusMode)) continue;
 
-        const maxCountPerLane = isHighlighted ? 14 : 6;
+        const maxCountPerLane = isHighlighted
+          ? 14
+          : Math.max(2, Math.round(2 + volNorm * 8));
         const fwdCount = Math.min(
           maxCountPerLane,
           Math.max(
@@ -2600,8 +2635,7 @@ export function NetworkGlobeCanvas({
           (0.11 +
             Math.min(0.32, 22 / Math.max(28, cor.rttMs)) +
             (cor.status === "congested" ? 0.14 : 0));
-        const sizeBase =
-          0.046 + Math.min(0.056, Math.sqrt(cor.filteredTbps) * 0.0062);
+        const sizeBase = 0.044 + volNorm * 0.072;
 
         const isDdosInboundFwd =
           curScenario === "ddos_attack" &&
@@ -2612,7 +2646,8 @@ export function NetworkGlobeCanvas({
           !curAnycast &&
           cor.from === curDdosTarget;
 
-        let fwdHex = 0x22d3ee;
+        const volHex = tmpColorA.getHex();
+        let fwdHex = volHex;
         if (isDdosInboundFwd) fwdHex = 0xff2e55;
         else if (selCountry) fwdHex = cor.from === selCountry ? 0x38f6ff : 0xffb72b;
         else if (cor.status === "congested") fwdHex = 0xfb7185;
@@ -2642,7 +2677,7 @@ export function NetworkGlobeCanvas({
           slot.active = true;
         }
 
-        let revHex = 0x34d399;
+        let revHex = volHex;
         if (isDdosInboundRev) revHex = 0xff2e55;
         else if (selCountry) revHex = cor.to === selCountry ? 0x38f6ff : 0xffb72b;
         else if (cor.status === "congested") revHex = 0xf43f5e;
@@ -3018,11 +3053,9 @@ export function NetworkGlobeCanvas({
           mat.opacity = 0.55 + pulse * 0.45;
         } else if (propsRef.current.providerFilter === "all") {
           mat.color.setHex(
-            region === "red_sea" || region === "transpacific"
-              ? 0x0ea5e9
-              : 0x0284c7
+            propsRef.current.layers.arcs ? 0x0c4a6e : 0x0ea5e9
           );
-          mat.opacity = propsRef.current.layers.arcs ? 0.28 : 0.58;
+          mat.opacity = propsRef.current.layers.arcs ? 0.08 : 0.55;
         }
       });
 
@@ -3308,7 +3341,7 @@ export function NetworkGlobeCanvas({
           const x = (tmpProj.x * 0.5 + 0.5) * curW;
           const y = (-tmpProj.y * 0.5 + 0.5) * curH;
           const leftPad = curW >= 960 ? 314 : 44;
-          const rightPad = curW >= 960 ? 344 : 44;
+          const rightPad = curW >= 960 ? (selCode || selCor ? 344 : 72) : 44;
           if (x < leftPad || x > curW - rightPad || y < 92 || y > curH - 86) {
             continue;
           }
@@ -3351,6 +3384,99 @@ export function NetworkGlobeCanvas({
         }
 
         setLabels(nextLabels);
+
+        // Project clickable mid-arc Tbps micro-badges on prominent visible corridors
+        if (!propsRef.current.layers.arcs || curTr || curIsoMap) {
+          setCorridorLabels([]);
+        } else {
+          const leftPad = curW >= 960 ? 314 : 44;
+          const rightPad = curW >= 960 ? (selCode || selCor ? 344 : 72) : 44;
+          const maxCorLabels = curW < 640 ? 4 : selCode ? 8 : 9;
+          const corCandidates = snap.corridors
+            .filter((c) => {
+              if (!c.isEraActive) return false;
+              const aIdx = arcIndexById.get(c.id);
+              if (aIdx === undefined || !arcs[aIdx].visible) return false;
+              if (selCor) return c.id === selCor;
+              if (selCode) return c.from === selCode || c.to === selCode;
+              return (
+                c.filteredTbps >= 18 ||
+                c.status === "congested" ||
+                c.status === "rerouted"
+              );
+            })
+            .sort((a, b) => {
+              const aPrio = a.id === selCor ? 2 : a.status === "severed" ? 1 : 0;
+              const bPrio = b.id === selCor ? 2 : b.status === "severed" ? 1 : 0;
+              if (aPrio !== bPrio) return bPrio - aPrio;
+              return b.filteredTbps - a.filteredTbps;
+            });
+
+          const nextCorLabels: ProjectedCorridorLabel[] = [];
+          const corOccupied: Array<{ x: number; y: number }> = [];
+
+          for (let i = 0; i < corCandidates.length; i++) {
+            if (nextCorLabels.length >= maxCorLabels) break;
+            const cor = corCandidates[i];
+            const aIdx = arcIndexById.get(cor.id);
+            if (aIdx === undefined) continue;
+            const arc = arcs[aIdx];
+            const midPt = arc.points[Math.floor(arc.points.length / 2)];
+            if (tmpVec.copy(midPt).normalize().dot(tmpCamDir) < 0.28) continue;
+
+            tmpProj.copy(midPt).project(camera);
+            const cx = (tmpProj.x * 0.5 + 0.5) * curW;
+            const cy = (-tmpProj.y * 0.5 + 0.5) * curH;
+            if (cx < leftPad || cx > curW - rightPad || cy < 92 || cy > curH - 88) {
+              continue;
+            }
+
+            const isSelCor = cor.id === selCor;
+            if (!isSelCor) {
+              const hitsCity = occupied.some(
+                (o) => Math.abs(o.x - cx) < 62 && Math.abs(o.y - cy) < 24
+              );
+              const hitsCor = corOccupied.some(
+                (o) => Math.abs(o.x - cx) < 58 && Math.abs(o.y - cy) < 22
+              );
+              if (hitsCity || hitsCor) continue;
+            }
+
+            const tbpsText =
+              cor.status === "severed"
+                ? curLang === "ko"
+                  ? "단선"
+                  : "CUT"
+                : `${cor.filteredTbps >= 10 ? Math.round(cor.filteredTbps) : cor.filteredTbps.toFixed(1)}T`;
+            const color =
+              cor.status === "severed" || cor.status === "congested"
+                ? "#fb7185"
+                : cor.status === "rerouted"
+                  ? "#fbbf24"
+                  : getVolumeHex(cor.filteredTbps);
+            const lineHeight =
+              cor.filteredTbps >= 80
+                ? 5
+                : cor.filteredTbps >= 50
+                  ? 4
+                  : cor.filteredTbps >= 20
+                    ? 3
+                    : 2;
+
+            corOccupied.push({ x: cx, y: cy });
+            nextCorLabels.push({
+              id: cor.id,
+              tbpsText,
+              color,
+              lineHeight,
+              x: cx,
+              y: cy,
+              isHeavy: cor.filteredTbps >= 80,
+              isSelected: isSelCor,
+            });
+          }
+          setCorridorLabels(nextCorLabels);
+        }
       }
     };
 
@@ -3580,6 +3706,31 @@ export function NetworkGlobeCanvas({
   return (
     <div ref={containerRef} className="globe-stage" id="globe-canvas-stage">
       <div className="globe-labels-layer">
+        {corridorLabels.map((cl) => (
+          <button
+            key={cl.id}
+            type="button"
+            className={`globe-corridor-badge mono ${cl.isHeavy ? "is-heavy" : ""} ${
+              cl.isSelected ? "is-selected" : ""
+            }`}
+            style={{
+              transform: `translate3d(${cl.x}px, ${cl.y}px, 0) translate(-50%, -50%)`,
+              borderColor: `${cl.color}88`,
+              color: cl.color,
+            }}
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectCorridor(cl.id);
+            }}
+            title={cl.id}
+          >
+            <span
+              className="cor-badge-line"
+              style={{ height: cl.lineHeight, backgroundColor: cl.color }}
+            />
+            <span>{cl.tbpsText}</span>
+          </button>
+        ))}
         {labels.map((lbl) => (
           <button
             key={lbl.code}

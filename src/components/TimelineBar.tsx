@@ -313,16 +313,36 @@ export function TimelineBar({
         ) : (
           <>
             <span className="legend-item">
-              <span className="legend-dot" style={{ background: "#0ea5e9" }} />
-              {lang === "ko" ? "정상 (<70%)" : "Normal"}
+              <span
+                className="legend-line"
+                style={{ height: 2, background: "#3b82f6" }}
+              />
+              &lt;20T
             </span>
             <span className="legend-item">
-              <span className="legend-dot" style={{ background: "#f59e0b" }} />
-              {lang === "ko" ? "우회 / 주의" : "Rerouted"}
+              <span
+                className="legend-line"
+                style={{ height: 3, background: "#22d3ee" }}
+              />
+              20–50T
             </span>
             <span className="legend-item">
+              <span
+                className="legend-line"
+                style={{ height: 5, background: "#34d399" }}
+              />
+              50–80T
+            </span>
+            <span className="legend-item">
+              <span
+                className="legend-line"
+                style={{ height: 7, background: "#fde047" }}
+              />
+              80T+
+            </span>
+            <span className="legend-item legend-extra">
               <span className="legend-dot" style={{ background: "#f43f5e" }} />
-              {lang === "ko" ? "혼잡 / 단선" : "Congested / Cut"}
+              {lang === "ko" ? "혼잡·단선" : "Alert"}
             </span>
           </>
         )}
