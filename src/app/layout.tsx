@@ -35,7 +35,51 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="ko" className={`${inter.variable} ${jetbrainsMono.variable}`}>
-      <body>{children}</body>
+      <body>
+        {children}
+        <a
+          id="minary-hub-back"
+          href="https://minary.studio/web/?utm_source=netpulse-globe-3d"
+          rel="noopener"
+          aria-label="Back to Minary Studio"
+          style={{
+            position: "fixed",
+            left: "12px",
+            bottom: "calc(12px + env(safe-area-inset-bottom, 0px))",
+            zIndex: 2147483000,
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "6px",
+            padding: "6px 11px",
+            borderRadius: "999px",
+            background: "rgba(15,20,32,.76)",
+            color: "#eef2fa",
+            border: "1px solid rgba(255,255,255,.18)",
+            backdropFilter: "blur(8px)",
+            WebkitBackdropFilter: "blur(8px)",
+            font: '600 12px/1 system-ui, -apple-system, "Noto Sans KR", sans-serif',
+            textDecoration: "none",
+            boxShadow: "0 4px 14px rgba(0,0,0,.28)",
+            opacity: 0.82,
+            touchAction: "manipulation",
+          }}
+        >
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={2.2}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+            style={{ width: "13px", height: "13px", flex: "none" }}
+          >
+            <path d="M19 12H5" />
+            <path d="m12 19-7-7 7-7" />
+          </svg>
+          <span>Minary Studio</span>
+        </a>
+      </body>
     </html>
   );
 }
